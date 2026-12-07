@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -25,5 +26,20 @@ func TestResolveConfigPath_defaultWhenNeitherSet(t *testing.T) {
 	result := resolveConfigPath(false, "kiwi-star-deployer.toml")
 	if result != "kiwi-star-deployer.toml" {
 		t.Errorf("default should be used: got %q, want kiwi-star-deployer.toml", result)
+	}
+}
+
+func TestUserAgent_namesTheToolItsVersionAndWhereToFindIt(t *testing.T) {
+	old := version
+	version = "v9.8.7"
+	t.Cleanup(func() { version = old })
+
+	got := userAgent()
+	want := "kiwi-star-deployer/v9.8.7 (+https://github.com/kiwiproject/kiwi-star-deployer)"
+	if got != want {
+		t.Errorf("userAgent() = %q, want %q", got, want)
+	}
+	if strings.HasPrefix(got, "Go-http-client") {
+		t.Errorf("userAgent() %q is Go's default", got)
 	}
 }
