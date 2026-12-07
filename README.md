@@ -69,6 +69,56 @@ make check    # vet + test + lint (matches CI)
 make help     # list all targets
 ```
 
+## Releasing kiwi-star-deployer
+
+Releasing this tool is not a Maven release: nothing is deployed and there is no
+SNAPSHOT bump. The version is an annotated git tag `vX.Y.Z`, the GitHub release
+notes are generated from the `X.Y.Z` milestone by the kiwiproject changelog
+script, and `make install` builds the binary with that tag as its version.
+`scripts/release.sh` does all of it:
+
+```sh
+scripts/release.sh --dry-run 1.4.0 1.5.0   # checks everything, prints the commands, changes nothing
+scripts/release.sh 1.4.0 1.5.0             # the same, then asks before tagging
+```
+
+The first argument is the version to release. The optional second one is the
+next milestone to create. `--summary TEXT` adds text at the top of the release
+notes. Nothing is changed until you answer `y` to the confirmation.
+
+Before it changes anything, the script checks that you are on `main` with a
+clean working tree that matches `origin/main`, that tag `vX.Y.Z` and its GitHub
+release do not exist yet, that milestone `X.Y.Z` exists and has no open issues
+or pull requests, and that `make check` passes. It also looks at the pull
+requests merged since the previous tag, including Dependabot's (it finds them
+from the `(#N)` at the end of squash-merge commit subjects, so it assumes pull
+requests are squash-merged, as they are here), and if any are
+not on the milestone it lists them and moves them once you confirm. This
+matters because the release notes come from the milestone: a pull request left
+on the next milestone is missing from them.
+
+Then it creates the annotated tag (message `Release X.Y.Z`), pushes only that
+tag, runs the changelog script (which creates the GitHub release, closes the
+milestone and creates the next one), runs `make install`, and checks that the
+installed binary reports exactly `vX.Y.Z`, with no commit suffix and no
+`-dirty`. It runs the installed binary by its path, so it does not depend on a
+shell alias.
+
+These can be overridden through the environment:
+
+| Variable | Default |
+| --- | --- |
+| `CHANGELOG_SCRIPT` | `~/kiwiproject-changelog-script/.generate-kiwi-changelog` |
+| `INSTALL_DIR` | `$(go env GOPATH)/bin`, the same as the Makefile |
+| `CHECK_COMMAND` | `make check` (for example `mise exec -- make check`) |
+| `REPO` | `kiwiproject/kiwi-star-deployer` |
+
+If the script stops after it pushed the tag, it prints the commands to finish by
+hand. Do not delete the tag or the release and start over: GitHub immutable
+releases, which this repository has, never allow a deleted release's tag name to
+be used again, so a version that went wrong is fixed by releasing the next one
+(see [RUNBOOK.md](RUNBOOK.md#scenario-5-redoing-a-release)).
+
 ## Configuration
 
 The tool reads a TOML config file. The config path is resolved in this order:
