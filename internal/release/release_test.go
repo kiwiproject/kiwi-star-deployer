@@ -2758,3 +2758,180 @@ func TestExecute_summaryListsTheSlowestLibraryFirst(t *testing.T) {
 		t.Errorf("expected both libraries in the summary, the slower one (kiwi) first:\n%s", table)
 	}
 }
+
+// mvnOutputRunner wraps a FakeRunner and writes the next queued text to the
+// output writer of each mvn call, as the real runner would stream mvn's output.
+type mvnOutputRunner struct {
+	*runner.FakeRunner
+	mvnOutput []string
+}
+
+func (m *mvnOutputRunner) Run(opts runner.Options) (*runner.Result, error) {
+	if opts.Command == "mvn" && len(m.mvnOutput) > 0 {
+		text := m.mvnOutput[0]
+		m.mvnOutput = m.mvnOutput[1:]
+		if opts.Stdout != nil {
+			_, _ = io.WriteString(opts.Stdout, text)
+		}
+	}
+	return m.FakeRunner.Run(opts)
+}
+
+const pinentryFailure = "gpg: signing failed: No pinentry\n[INFO] BUILD FAILURE\n"
+
+func pinentryStages() [][]plan.Entry {
+	return makeStages(
+		plan.Entry{Name: "kiwi", Repo: "kiwiproject/kiwi", Stage: 1, VersionPlan: mustPlan("kiwi", "2.5.1-SNAPSHOT")},
+	)
+}
+
+func TestExecute_noPinentryRetriedOnce(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: "v2.5.0"}, nil) // git describe
+	fr.AddResponse(nil, errors.New("exit status 1"))      // mvn: No pinentry
+	fr.AddResponse(&runner.Result{}, nil)                 // git tag -l: no tag
+	fr.AddResponse(&runner.Result{}, nil)                 // git reset --hard
+	fr.AddResponse(&runner.Result{}, nil)                 // git clean -fd
+	fr.AddResponse(&runner.Result{}, nil)                 // mvn succeeds
+	fr.AddResponse(&runner.Result{}, nil)                 // changelog
+	mr := &mvnOutputRunner{FakeRunner: fr, mvnOutput: []string{pinentryFailure, "[INFO] BUILD SUCCESS\n"}}
+
+	warmed := 0
+	opts := defaultOpts()
+	opts.WarmSigning = func() error { warmed++; return nil }
+
+	var buf bytes.Buffer
+	logDir := t.TempDir()
+	if err := release.Execute(&buf, pinentryStages(), ws, mr, logDir, opts); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if fr.CallCount() != 7 {
+		t.Fatalf("expected 7 runner calls, got %d", fr.CallCount())
+	}
+	for i, want := range []string{"git tag -l v2.5.1", "git reset --hard", "git clean -fd"} {
+		got := fr.Calls[i+2]
+		if line := got.Command + " " + strings.Join(got.Args, " "); line != want {
+			t.Errorf("call %d: got %q, want %q", i+3, line, want)
+		}
+	}
+	if fr.Calls[5].Command != "mvn" {
+		t.Errorf("expected mvn to be rerun, got %s", fr.Calls[5].Command)
+	}
+	if warmed != 2 {
+		t.Errorf("expected the agent to be warmed before each attempt (2), got %d", warmed)
+	}
+	logs, _ := filepath.Glob(filepath.Join(logDir, "*", "kiwi.log"))
+	if len(logs) != 1 {
+		t.Fatalf("expected one kiwi.log under %s, got %v", logDir, logs)
+	}
+	logText, err := os.ReadFile(logs[0])
+	if err != nil {
+		t.Fatalf("reading log: %v", err)
+	}
+	if !strings.Contains(string(logText), "will retry after resetting the workspace") {
+		t.Errorf("expected the retry message in the library log:\n%s", logText)
+	}
+}
+
+func TestExecute_noPinentryFailingTwiceGivesHint(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: "v2.5.0"}, nil)
+	fr.AddResponse(nil, errors.New("exit status 1")) // mvn
+	fr.AddResponse(&runner.Result{}, nil)            // git tag -l
+	fr.AddResponse(&runner.Result{}, nil)            // git reset --hard
+	fr.AddResponse(&runner.Result{}, nil)            // git clean -fd
+	fr.AddResponse(nil, errors.New("exit status 1")) // mvn again
+	fr.AddResponse(&runner.Result{}, nil)            // git tag -l: still no tag
+	mr := &mvnOutputRunner{FakeRunner: fr, mvnOutput: []string{pinentryFailure, pinentryFailure}}
+
+	var buf bytes.Buffer
+	err := release.Execute(&buf, pinentryStages(), ws, mr, t.TempDir(), defaultOpts())
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	for _, want := range []string{"failed twice", "usually transient", "reset --hard", "clean -fd", "--resume"} {
+		if !strings.Contains(buf.String()+err.Error(), want) {
+			t.Errorf("expected %q in the failure:\n%s\n%v", want, buf.String(), err)
+		}
+	}
+	if fr.CallCount() != 7 {
+		t.Errorf("expected exactly 7 runner calls (one retry), got %d", fr.CallCount())
+	}
+}
+
+func TestExecute_noPinentryRetryTaggedThenFailedWarnsInsteadOfReset(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: "v2.5.0"}, nil)
+	fr.AddResponse(nil, errors.New("exit status 1"))        // mvn
+	fr.AddResponse(&runner.Result{}, nil)                   // git tag -l
+	fr.AddResponse(&runner.Result{}, nil)                   // git reset --hard
+	fr.AddResponse(&runner.Result{}, nil)                   // git clean -fd
+	fr.AddResponse(nil, errors.New("exit status 1"))        // mvn again, fails in perform
+	fr.AddResponse(&runner.Result{Stdout: "v2.5.1\n"}, nil) // git tag -l: now tagged
+	mr := &mvnOutputRunner{FakeRunner: fr, mvnOutput: []string{pinentryFailure, pinentryFailure}}
+
+	var buf bytes.Buffer
+	err := release.Execute(&buf, pinentryStages(), ws, mr, t.TempDir(), defaultOpts())
+	if err == nil || !strings.Contains(buf.String()+err.Error(), "check what was published") {
+		t.Fatalf("expected a warning to check what was published, got %v\n%s", err, buf.String())
+	}
+	if strings.Contains(buf.String()+err.Error(), "reset --hard") {
+		t.Errorf("must not advise resetting once the tag exists:\n%s\n%v", buf.String(), err)
+	}
+}
+
+func TestExecute_noPinentryNotRetriedWhenTagExists(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: "v2.5.0"}, nil)
+	fr.AddResponse(nil, errors.New("exit status 1"))        // mvn
+	fr.AddResponse(&runner.Result{Stdout: "v2.5.1\n"}, nil) // git tag -l: tag exists
+	mr := &mvnOutputRunner{FakeRunner: fr, mvnOutput: []string{pinentryFailure}}
+
+	var buf bytes.Buffer
+	err := release.Execute(&buf, pinentryStages(), ws, mr, t.TempDir(), defaultOpts())
+	if err == nil || !strings.Contains(buf.String()+err.Error(), "tag v2.5.1 already exists") {
+		t.Fatalf("expected a not-retrying error about the tag, got %v\n%s", err, buf.String())
+	}
+	if fr.CallCount() != 3 {
+		t.Errorf("expected no reset or rerun (3 calls), got %d", fr.CallCount())
+	}
+}
+
+func TestExecute_mvnFailureWithoutPinentryNotRetried(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: "v2.5.0"}, nil)
+	fr.AddResponse(nil, errors.New("exit status 1")) // mvn
+	mr := &mvnOutputRunner{FakeRunner: fr, mvnOutput: []string{"[ERROR] compilation failure\n"}}
+
+	var buf bytes.Buffer
+	if err := release.Execute(&buf, pinentryStages(), ws, mr, t.TempDir(), defaultOpts()); err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if fr.CallCount() != 2 {
+		t.Errorf("expected no retry (2 calls), got %d", fr.CallCount())
+	}
+}
+
+func TestExecute_noPinentryResetFailureStopsRetry(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: "v2.5.0"}, nil)
+	fr.AddResponse(nil, errors.New("exit status 1"))   // mvn
+	fr.AddResponse(&runner.Result{}, nil)              // git tag -l
+	fr.AddResponse(nil, errors.New("exit status 128")) // git reset --hard fails
+	mr := &mvnOutputRunner{FakeRunner: fr, mvnOutput: []string{pinentryFailure}}
+
+	var buf bytes.Buffer
+	err := release.Execute(&buf, pinentryStages(), ws, mr, t.TempDir(), defaultOpts())
+	if err == nil || !strings.Contains(buf.String()+err.Error(), "git reset --hard failed") {
+		t.Fatalf("expected the reset failure to be reported, got %v\n%s", err, buf.String())
+	}
+	if fr.CallCount() != 4 {
+		t.Errorf("expected no second mvn (4 calls), got %d", fr.CallCount())
+	}
+}

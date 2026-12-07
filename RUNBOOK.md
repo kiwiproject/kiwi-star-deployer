@@ -24,7 +24,7 @@ the right scenario below:
 
 | Failed step          | What it means                                                                  |
 | --------------------- | ------------------------------------------------------------------------------- |
-| `maven-release`       | Died during `release:prepare`/`release:perform` itself — [Scenario 2](#scenario-2-originmain-left-on-a-non-snapshot-version) |
+| `maven-release`       | Died during `release:prepare`/`release:perform` itself — [Scenario 2](#scenario-2-originmain-left-on-a-non-snapshot-version); if the error mentions `No pinentry`, see [Scenario 7](#scenario-7-gpg-signing-failed-with-no-pinentry) |
 | `maven-central-verify` | The release was pushed, but whether it reached Central is unconfirmed — [Scenario 1](#scenario-1-release-pushed-but-maven-central-status-unknown) |
 | `changelog`            | Release confirmed on Central, changelog/GitHub-release/milestone step didn't finish — [Scenario 4](#scenario-4-milestone-left-stale-after-a-partial-changelog-run) |
 | `pom-update` / `ci-verify` | A downstream library's dependency bump or its CI failed — not a release failure for the library itself; fix the downstream repo (or its CI) and run `--resume`, which re-verifies the new commit. A transient failure, such as the `git push` of the bump commit failing on a network or GitHub error, needs no fix first: `--resume` resets the local clone to `origin/main` (discarding the unpushed commit), redoes the bump, reuses any still-open bump issues already created, and pushes again. If `--resume` then fails with an "uncommitted changes" error, run the cleanup command in that message and resume again |
@@ -173,3 +173,38 @@ but it actually needs to be released again. Add an entry (version and an
 RFC 3339 `completed_at` timestamp) if a library was released entirely
 outside the tool and should be treated as already done on the next
 `--resume`.
+
+## Scenario 7: gpg signing failed with `No pinentry`
+
+**Symptom:** a library fails at `maven-release` and its log shows
+`gpg: signing failed: No pinentry` during `release:prepare`, while the
+other libraries in the stage signed fine.
+
+**Why:** the release runs Maven with `-B`, which forbids gpg-agent from
+asking for a passphrase, and when many libraries start signing at the same
+moment gpg-agent can fail the lookup even though the key is cached. In a
+reproduction (see the
+[comment on #149](https://github.com/kiwiproject/kiwi-star-deployer/issues/149#issuecomment-7494039917))
+four or fewer concurrent signers never failed and eight at once failed
+every round. The cause inside gpg-agent is not known. It is transient and
+happens in the verify build, before anything is tagged or pushed.
+
+The tool retries such a library once by itself: if the release tag does
+not exist yet, it resets the workspace, warms the agent again and runs
+Maven again. You only need this scenario if the retry failed too. The
+error then says so.
+
+**Steps:**
+
+1. Check that nothing was published: the error says if the tag exists. If
+   it does, check what was published before doing anything else and use
+   Scenario 1 or 2 instead.
+2. Discard the leftover edits in the library's workspace (the directory is
+   named in the error):
+
+   ```sh
+   git -C <workspace>/<library> reset --hard
+   git -C <workspace>/<library> clean -fd
+   ```
+
+3. Run `release --resume`. The library is released normally.

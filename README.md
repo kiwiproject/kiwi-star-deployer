@@ -455,6 +455,15 @@ The cache is idle-timeout based. If a library's build takes longer than
 `~/.gnupg/gpg-agent.conf` (for example `default-cache-ttl 3600`), then run
 `gpgconf --reload gpg-agent`.
 
+Even with a warm agent, one library in a large stage has occasionally failed
+with `No pinentry` when many libraries began signing at once (the cause is not
+known). Since this happens in the verify build, before anything is tagged or
+pushed, `release` handles it: if the release tag does not exist yet, it resets
+the library's workspace (`git reset --hard` and `git clean -fd`), warms the
+agent again and runs Maven once more, noting this in the library's log. If the
+retry fails too, the error says so; run the two git commands in that
+library's workspace, then `--resume`.
+
 ---
 
 ### check-versions
