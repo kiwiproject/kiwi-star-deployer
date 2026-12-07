@@ -385,6 +385,8 @@ func updateDownstreamPOMs(w io.Writer, released map[string]plan.Entry, skipVersi
 			commitSHA := strings.TrimSpace(shaResult.Stdout)
 			fmt.Fprintf(w, "  CI verify %s...\n", entry.Name)
 			if err := opts.CIChecker.Wait(w, entry.Repo, commitSHA, opts.CIMaxWait, opts.CIPollInterval); err != nil {
+				fmt.Fprintf(w, "  FAILED  CI verify %s\n", entry.Name)
+				fmt.Fprintf(w, "  error:  %v\n", err)
 				_ = opts.StateWriter.RecordFailed(entry.Name, state.StepCIVerify, err.Error())
 				return fmt.Errorf("CI verification for %s: %w", entry.Name, err)
 			}
