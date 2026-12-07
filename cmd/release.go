@@ -175,7 +175,7 @@ func runRelease(_ *cobra.Command, _ []string) error {
 		MavenTimeout:             time.Duration(cfg.Settings.MavenReleaseTimeout),
 		MaxWait:                  time.Duration(cfg.Settings.MavenCentralMaxWait),
 		PollInterval:             time.Duration(cfg.Settings.MavenCentralPollInterval),
-		Checker:                  mavencentral.New(),
+		Checker:                  mavencentral.New().WithUserAgent(userAgent()),
 		ChangelogScript:          cfg.Settings.ChangelogScript,
 		StateWriter:              sw,
 		Completed:                completedVersions,

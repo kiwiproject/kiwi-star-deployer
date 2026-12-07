@@ -1,12 +1,20 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/spf13/cobra"
 )
 
 var version = "dev"
+
+// userAgent identifies this tool to the services it calls directly. Maven
+// Central throttles generic HTTP client defaults, so every request says who is
+// asking.
+func userAgent() string {
+	return fmt.Sprintf("kiwi-star-deployer/%s (+https://github.com/kiwiproject/kiwi-star-deployer)", version)
+}
 
 var configPath string
 

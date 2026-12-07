@@ -663,6 +663,14 @@ line. A run that goes past midnight gets a `--- 2026-10-23 ---` line where the
 date changes. The per-library log files are copies of what Maven and the
 changelog script printed, so they have no added timestamps.
 
+While a library waits for Maven Central, its log says `not yet available` for
+each check that found nothing. Any other answer, such as an HTTP 429 from rate
+limiting, is shown as `could not check (HTTP 429)` instead, so a throttled
+check is not mistaken for a slow publish. Every request to Maven Central
+identifies itself with a `User-Agent` such as `kiwi-star-deployer/v1.3.1
+(+https://github.com/kiwiproject/kiwi-star-deployer)`, because Central rejects
+the default one that Go's HTTP client sends.
+
 The progress output also says how long things took. Each `done` line has the
 library's release time, such as `done    kiwi  (7m12s, log: ...)`, and each
 stage ends with a `Stage 2 took 31m4s` line, which includes the POM updates

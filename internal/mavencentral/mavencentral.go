@@ -1,6 +1,7 @@
 package mavencentral
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,9 +11,16 @@ import (
 
 const defaultBaseURL = "https://repo1.maven.org/maven2"
 
+// defaultUserAgent names the tool when the caller does not give a more
+// specific one. Maven Central answers 429 to Go's default User-Agent
+// (Go-http-client/...) even for artifacts that exist, and Sonatype asks tools
+// to identify themselves instead of using a generic client default.
+const defaultUserAgent = "kiwi-star-deployer"
+
 type Checker struct {
-	baseURL string
-	client  *http.Client
+	baseURL   string
+	client    *http.Client
+	userAgent string
 }
 
 func New() *Checker {
@@ -21,9 +29,17 @@ func New() *Checker {
 
 func NewWithBaseURL(baseURL string) *Checker {
 	return &Checker{
-		baseURL: baseURL,
-		client:  &http.Client{Timeout: 15 * time.Second},
+		baseURL:   baseURL,
+		client:    &http.Client{Timeout: 15 * time.Second},
+		userAgent: defaultUserAgent,
 	}
+}
+
+// WithUserAgent sets the User-Agent sent with every check, such as the tool
+// name and version, and returns c.
+func (c *Checker) WithUserAgent(userAgent string) *Checker {
+	c.userAgent = userAgent
+	return c
 }
 
 func (c *Checker) ArtifactURL(groupID, artifactID, version string) string {
@@ -39,7 +55,12 @@ func (c *Checker) ArtifactURL(groupID, artifactID, version string) string {
 // Wait's polling iterations.
 func (c *Checker) Available(groupID, artifactID, version string) (found bool, err error) {
 	url := c.ArtifactURL(groupID, artifactID, version)
-	resp, err := c.client.Get(url) //nolint:noctx
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("User-Agent", c.userAgent)
+	resp, err := c.client.Do(req)
 	if err != nil {
 		return false, err
 	}
@@ -69,13 +90,20 @@ func (c *Checker) Wait(w io.Writer, groupID, artifactID, version string, maxWait
 			fmt.Fprintf(w, "  %s %s is now available in Maven Central (took %v)\n", artifactID, version, time.Since(start).Round(time.Second))
 			return nil
 		}
-		if err == nil {
+		notFound := err == nil
+		if notFound {
 			err = fmt.Errorf("HTTP %d", http.StatusNotFound)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%s %s not available in Maven Central after %v: %w", artifactID, version, maxWait, err)
 		}
-		fmt.Fprintf(w, "  not yet available, retrying in %v\n", interval)
+		if notFound {
+			fmt.Fprintf(w, "  not yet available, retrying in %v\n", interval)
+		} else {
+			// Anything but a plain 404 (a 429, say) is not "not published
+			// yet", so say what happened instead of looking like a slow Central.
+			fmt.Fprintf(w, "  could not check (%v), retrying in %v\n", err, interval)
+		}
 		time.Sleep(interval)
 	}
 }
