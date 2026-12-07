@@ -3,7 +3,9 @@ package ci_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -474,4 +476,318 @@ func TestGHChecker_messageColors_problems(t *testing.T) {
 		colortest.Want{Contains: "poll failed", Code: colortest.Yellow},
 		colortest.Want{Contains: "could not check workflows", Code: colortest.Yellow},
 	)
+}
+
+// runAt returns the gh run view JSON for a run in the given state and attempt.
+func runAt(status, conclusion string, attempt int) string {
+	return fmt.Sprintf(`{"status":%q,"conclusion":%q,"attempt":%d}`, status, conclusion, attempt)
+}
+
+func rerunChecker(fr runner.Runner, maxReruns int) *ci.GHChecker {
+	return &ci.GHChecker{Runner: fr, MaxReruns: maxReruns}
+}
+
+func TestGHChecker_noRerunsByDefault(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil)
+
+	err := rerunChecker(fr, 0).Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if fr.CallCount() != 2 {
+		t.Errorf("expected no re-run (2 calls), got %d", fr.CallCount())
+	}
+	if strings.Contains(err.Error(), "re-run") {
+		t.Errorf("the error should not mention re-runs when they are off: %v", err)
+	}
+}
+
+func TestGHChecker_failedRunIsRerunAndPasses(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)                       // gh run list
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil) // gh run view: failed
+	fr.AddResponse(&runner.Result{}, nil)                                         // gh run rerun --failed
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)                       // gh run list
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil) // gh run view: still the old attempt
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)                       // gh run list
+	fr.AddResponse(&runner.Result{Stdout: runAt("in_progress", "", 2)}, nil)      // gh run view: re-run started
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)                       // gh run list
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "success", 2)}, nil) // gh run view: passed
+
+	var buf bytes.Buffer
+	if err := rerunChecker(fr, 1).Wait(&buf, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	rerun := fr.Calls[2]
+	if got := rerun.Command + " " + strings.Join(rerun.Args, " "); got != "gh run rerun 1 --repo kiwiproject/kiwi --failed" {
+		t.Errorf("unexpected re-run command: %s", got)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"CI: run 1 failed (conclusion: failure, https://github.com/kiwiproject/kiwi/actions/runs/1); asking GitHub to re-run the failed jobs (re-run 1 of 1)",
+		"CI: run 1 waiting for the re-run to start",
+		"CI: run 1 status: in_progress",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in output:\n%s", want, out)
+		}
+	}
+}
+
+func TestGHChecker_rerunsAreLimited(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil)
+	fr.AddResponse(&runner.Result{}, nil) // re-run 1
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 2)}, nil)
+	fr.AddResponse(&runner.Result{}, nil) // re-run 2
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 3)}, nil)
+
+	err := rerunChecker(fr, 2).Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "still failing after 2 re-runs") {
+		t.Errorf("expected the number of re-runs in the error: %v", err)
+	}
+	reruns := 0
+	for _, c := range fr.Calls {
+		if len(c.Args) > 1 && c.Args[1] == "rerun" {
+			reruns++
+		}
+	}
+	if reruns != 2 {
+		t.Errorf("expected exactly 2 re-runs, got %d", reruns)
+	}
+}
+
+func TestGHChecker_onlySomeConclusionsAreRerun(t *testing.T) {
+	tests := []struct {
+		conclusion string
+		rerun      bool
+	}{
+		{"failure", true},
+		{"timed_out", true},
+		{"cancelled", true},
+		{"startup_failure", true},
+		{"action_required", false},
+		{"skipped", false},
+		{"neutral", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.conclusion, func(t *testing.T) {
+			fr := &runner.FakeRunner{}
+			fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+			fr.AddResponse(&runner.Result{Stdout: runAt("completed", tt.conclusion, 1)}, nil)
+			if tt.rerun {
+				fr.AddResponse(&runner.Result{}, nil) // gh run rerun
+				fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+				fr.AddResponse(&runner.Result{Stdout: runAt("completed", "success", 2)}, nil)
+			}
+
+			err := rerunChecker(fr, 1).Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond)
+			if tt.rerun && err != nil {
+				t.Errorf("expected the re-run to be requested and to pass, got: %v", err)
+			}
+			if !tt.rerun {
+				if err == nil || !strings.Contains(err.Error(), tt.conclusion) {
+					t.Errorf("expected an immediate failure mentioning %q, got: %v", tt.conclusion, err)
+				}
+				if fr.CallCount() != 2 {
+					t.Errorf("expected no re-run (2 calls), got %d", fr.CallCount())
+				}
+			}
+		})
+	}
+}
+
+func TestGHChecker_rerunFallsBackToAllJobs(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "startup_failure", 1)}, nil)
+	fr.AddResponse(nil, errors.New("exit status 1")) // gh run rerun --failed: nothing to re-run
+	fr.AddResponse(&runner.Result{}, nil)            // gh run rerun (all jobs)
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "success", 2)}, nil)
+
+	var buf bytes.Buffer
+	if err := rerunChecker(fr, 1).Wait(&buf, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := strings.Join(fr.Calls[3].Args, " "); got != "run rerun 1 --repo kiwiproject/kiwi" {
+		t.Errorf("expected the all-jobs re-run, got gh %s", got)
+	}
+	if !strings.Contains(buf.String(), "could not re-run only the failed jobs") || !strings.Contains(buf.String(), "asking GitHub to re-run all jobs") {
+		t.Errorf("expected the fallback to be reported:\n%s", buf.String())
+	}
+}
+
+func TestGHChecker_rerunRefusedReturnsTheCIFailure(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil)
+	fr.AddResponse(nil, errors.New("HTTP 403 --failed"))
+	fr.AddResponse(nil, errors.New("HTTP 403 all"))
+
+	err := rerunChecker(fr, 1).Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	for _, want := range []string{"CI failed for kiwiproject/kiwi", "conclusion: failure); could not re-run it", "HTTP 403 --failed", "HTTP 403 all"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("expected %q in error: %v", want, err)
+		}
+	}
+	if fr.CallCount() != 4 {
+		t.Errorf("expected no further attempts (4 calls), got %d", fr.CallCount())
+	}
+}
+
+// slowViews delays every gh run view, so that a test can tell a deadline that
+// restarts with each re-run from one that does not.
+type slowViews struct {
+	runner.Runner
+	delay time.Duration
+}
+
+func (s slowViews) Run(opts runner.Options) (*runner.Result, error) {
+	if len(opts.Args) > 1 && opts.Args[1] == "view" {
+		time.Sleep(s.delay)
+	}
+	return s.Runner.Run(opts)
+}
+
+func TestGHChecker_eachRerunGetsAFreshDeadline(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil) // after 100ms
+	fr.AddResponse(&runner.Result{}, nil)                                         // re-run
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil) // 200ms: still the old attempt
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("in_progress", "", 2)}, nil) // 300ms: past the original deadline
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "success", 2)}, nil)
+
+	checker := rerunChecker(slowViews{Runner: fr, delay: 100 * time.Millisecond}, 1)
+	if err := checker.Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", 250*time.Millisecond, time.Millisecond); err != nil {
+		t.Fatalf("expected the re-run to get a fresh deadline, got: %v", err)
+	}
+}
+
+// byRunRunner answers by run ID, since the order in which Wait views several
+// runs is not fixed.
+type byRunRunner struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (b *byRunRunner) Run(opts runner.Options) (*runner.Result, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.calls = append(b.calls, strings.Join(opts.Args, " "))
+	switch {
+	case opts.Args[1] == "list":
+		return &runner.Result{Stdout: runListTwo}, nil
+	case opts.Args[1] == "view" && opts.Args[2] == "2":
+		return &runner.Result{Stdout: runAt("completed", "success", 1)}, nil
+	case opts.Args[1] == "view" && opts.Args[2] == "1":
+		for _, c := range b.calls {
+			if strings.HasPrefix(c, "run rerun 1 ") {
+				return &runner.Result{Stdout: runAt("completed", "success", 2)}, nil
+			}
+		}
+		return &runner.Result{Stdout: runAt("completed", "failure", 1)}, nil
+	case opts.Args[1] == "rerun":
+		return &runner.Result{}, nil
+	}
+	return nil, errors.New("unexpected call: " + strings.Join(opts.Args, " "))
+}
+
+func TestGHChecker_oneOfSeveralRunsIsRerun(t *testing.T) {
+	br := &byRunRunner{}
+	if err := rerunChecker(br, 1).Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	reruns := 0
+	for _, c := range br.calls {
+		if strings.HasPrefix(c, "run rerun ") {
+			reruns++
+			if !strings.HasPrefix(c, "run rerun 1 ") {
+				t.Errorf("only run 1 should be re-run, got gh %s", c)
+			}
+		}
+	}
+	if reruns != 1 {
+		t.Errorf("expected one re-run, got %d", reruns)
+	}
+}
+
+func TestGHChecker_messageColors_rerun(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil)
+	fr.AddResponse(nil, errors.New("exit status 1")) // gh run rerun --failed
+	fr.AddResponse(&runner.Result{}, nil)            // gh run rerun
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "success", 2)}, nil)
+
+	var buf bytes.Buffer
+	cw := color.NewWriter(&buf)
+	if err := rerunChecker(fr, 1).Wait(cw, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := cw.Flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	colortest.Check(t, buf.String(),
+		colortest.Want{Contains: "asking GitHub to re-run the failed jobs", Code: colortest.Yellow},
+		colortest.Want{Contains: "could not re-run only the failed jobs", Code: colortest.Yellow},
+		colortest.Want{Contains: "waiting for the re-run to start", Code: colortest.Dim},
+	)
+}
+
+// If gh does not report an attempt number, a re-run is noticed by the run no
+// longer being completed, instead of waiting for an attempt that never shows.
+func TestGHChecker_rerunWithoutAnAttemptNumber(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runFailure}, nil) // no attempt in the output
+	fr.AddResponse(&runner.Result{}, nil)                   // gh run rerun --failed
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runInProgress}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runSuccess}, nil)
+
+	var buf bytes.Buffer
+	if err := rerunChecker(fr, 1).Wait(&buf, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(buf.String(), "waiting for the re-run to start") {
+		t.Errorf("there is no attempt number to wait for:\n%s", buf.String())
+	}
+}
+
+// A re-run is also noticed when the run is in progress but still reports the
+// old attempt number.
+func TestGHChecker_rerunInProgressWithTheOldAttemptNumber(t *testing.T) {
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "failure", 1)}, nil)
+	fr.AddResponse(&runner.Result{}, nil) // gh run rerun --failed
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("in_progress", "", 1)}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+	fr.AddResponse(&runner.Result{Stdout: runAt("completed", "success", 2)}, nil)
+
+	if err := rerunChecker(fr, 1).Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 }

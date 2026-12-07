@@ -69,6 +69,9 @@ func validate(cfg *Config) error {
 	if cfg.Settings.CIPollInterval <= 0 {
 		errs = append(errs, "ci_poll_interval must be positive")
 	}
+	if cfg.Settings.CIRerunAttempts < 0 {
+		errs = append(errs, "ci_rerun_attempts must not be negative")
+	}
 	if cfg.Settings.LogRetentionDays < 0 {
 		errs = append(errs, "log_retention_days must not be negative")
 	}
