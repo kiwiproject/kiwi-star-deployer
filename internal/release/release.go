@@ -410,23 +410,6 @@ func updatePOM(entry plan.Entry, deps []plan.Entry, ws *workspace.Workspace, r r
 
 	repoDir := ws.RepoDir(entry.Name)
 
-	// Resolved before mvn touches the working copy, and before any commit is
-	// made: an unknown milestone is by far the most likely failure of this
-	// whole step (see createDependencyBumpIssues), and checking it here means
-	// that failure leaves the workspace exactly as clean as it was on entry,
-	// so a bare retry (or --resume) needs no manual workspace cleanup. Once
-	// mvn has run, any later failure (including gh issue create, despite its
-	// own retries) does leave the working copy dirty, same as a git add,
-	// commit, or push failure always has — recoverable per the "working copy
-	// has uncommitted changes" guidance workspace.Prepare already gives.
-	var existingIssues map[string]int
-	if opts.IssueCreator != nil {
-		existingIssues, err = opts.IssueCreator.ListOpenByMilestone(entry.Repo, entry.VersionPlan.ReleaseVersion)
-		if err != nil {
-			return fmt.Errorf("checking dependency bump issues: %w", err)
-		}
-	}
-
 	var previousVersions map[string]string
 	if opts.IssueCreator != nil {
 		previousVersions = readPreviousVersions(out, repoDir, deps)
@@ -453,7 +436,35 @@ func updatePOM(entry plan.Entry, deps []plan.Entry, ws *workspace.Workspace, r r
 		return fmt.Errorf("git status: %w", err)
 	}
 	if strings.TrimSpace(statusResult.Stdout) == "" {
-		return nil // POM already up to date; nothing to commit
+		// POM already up to date; nothing to commit. This is also the case for
+		// a library released earlier in this run but not yet recorded as
+		// completed: it was released with these dependency versions, and its
+		// next milestone does not exist until the changelog step creates it,
+		// so it must not be looked up here.
+		return nil
+	}
+
+	// The milestone is only needed to create bump issues for a commit that is
+	// about to be made, so it is resolved only now. An unknown milestone is
+	// by far the most likely failure of this step (see
+	// createDependencyBumpIssues), so when it happens mvn's edits to the
+	// tracked POMs are discarded, which puts the workspace back as it was on
+	// entry (workspace.Prepare guarantees it was clean then, and
+	// -DgenerateBackupPoms=false keeps mvn from leaving other files behind).
+	// A bare retry (or --resume) then needs no manual workspace cleanup. Any
+	// later failure (including gh issue create, despite its own retries) does
+	// leave the working copy dirty, same as a git add, commit, or push
+	// failure always has — recoverable per the "working copy has uncommitted
+	// changes" guidance workspace.Prepare already gives.
+	var existingIssues map[string]int
+	if opts.IssueCreator != nil {
+		existingIssues, err = opts.IssueCreator.ListOpenByMilestone(entry.Repo, entry.VersionPlan.ReleaseVersion)
+		if err != nil {
+			if restoreErr := restoreWorkingCopy(out, r, repoDir); restoreErr != nil {
+				return fmt.Errorf("checking dependency bump issues: %w (and the working copy could not be restored: %v)", err, restoreErr)
+			}
+			return fmt.Errorf("checking dependency bump issues: %w", err)
+		}
 	}
 
 	if _, err := r.Run(runner.Options{
@@ -535,6 +546,24 @@ func mavenVersionArgs(dep plan.Entry) []string {
 		"-DnewVersion=" + dep.VersionPlan.ReleaseVersion,
 		"-DgenerateBackupPoms=false",
 	}
+}
+
+// restoreWorkingCopy discards the uncommitted edits mvn made to repoDir, so a
+// POM update that fails before its commit leaves the workspace as clean as it
+// found it. A failure to do so is returned for the caller to report next to
+// the error that made the restore necessary, since it leaves the workspace
+// dirty and the next --resume would then stop on it.
+func restoreWorkingCopy(w io.Writer, r runner.Runner, repoDir string) error {
+	if _, err := r.Run(runner.Options{
+		Command:    "git",
+		Args:       []string{"restore", "."},
+		WorkingDir: repoDir,
+		Stdout:     w,
+		Stderr:     w,
+	}); err != nil {
+		return fmt.Errorf("run git restore . in %s: %w", repoDir, err)
+	}
+	return nil
 }
 
 // createDependencyBumpIssues creates one GitHub issue per dep on entry's own
