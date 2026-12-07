@@ -716,7 +716,7 @@ so you can `tail -f` them during a long release run.
 
 The run's progress output, which is what `release` prints and what ends up in
 `session.log`, starts every line with the time of day, such as
-`21:40:21  Stage 1: releasing kiwi-parent`. The first line says the date the
+`21:40:21  Stage 1 of 3: kiwi-parent`. The first line says the date the
 run started, and a resumed run says the date on its `--- resumed at ... ---`
 line. A run that goes past midnight gets a `--- 2026-10-23 ---` line where the
 date changes. The per-library log files are copies of what Maven and the
@@ -732,8 +732,10 @@ answered 429 to the default one that Go's HTTP client sends.
 
 The progress output also says how long things took. Each `done` line has the
 library's release time, such as `done    kiwi  (7m12s, log: ...)`, and each
-stage ends with a `Stage 2 took 31m4s` line, which includes the POM updates
-and CI waits that precede the stage's releases. At the end of a successful
+stage ends with a `Stage 2 took 31m4s` line. A stage starts with its header,
+`Stage 2 of 3: ...`, and everything printed under it, up to that line, belongs
+to the stage: the POM updates and CI waits that precede its releases, and then
+the releases themselves. At the end of a successful
 run, a table lists the libraries released, slowest first, and the last line
 is `Elapsed:`, the time since the run started. A run that fails prints
 `Elapsed:` too. For a resumed run, it covers only the resumed part.

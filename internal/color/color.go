@@ -79,7 +79,10 @@ var (
 	// a line. It is dimmed on its own so the rest of the line can have a color.
 	stamp = regexp.MustCompile(`^\d{2}:\d{2}:\d{2}  `)
 
-	stage    = regexp.MustCompile(`^Stage \d+:`)
+	// The optional " of M" is the current header ("Stage 2 of 3: ..."). The form
+	// without it is kept so that `logs show` still colors session logs written
+	// by earlier versions ("Stage 2: releasing ...").
+	stage    = regexp.MustCompile(`^Stage \d+( of \d+)?:`)
 	failure  = regexp.MustCompile(`^(\[FAIL\]|FAILED|error:)`)
 	success  = regexp.MustCompile(`^(\[PASS\]|done\b|CI passed|Released )`)
 	skipped  = regexp.MustCompile(`^skip\b`)

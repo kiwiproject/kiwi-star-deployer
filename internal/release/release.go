@@ -195,17 +195,21 @@ func Execute(w io.Writer, stages [][]plan.Entry, ws *workspace.Workspace, r runn
 	released := make(map[string]plan.Entry)
 	for i, stage := range stages {
 		stageStart := opts.now()
-		if i > 0 {
-			if err := updateDownstreamPOMs(w, released, skipVersions, stage, ws, r, logDir, opts); err != nil {
-				return err
-			}
-		}
 
+		// The header comes first so that the POM updates and CI waits below
+		// it, which "Stage N took" includes, read as part of this stage.
 		names := make([]string, len(stage))
 		for j, e := range stage {
 			names[j] = e.Name
 		}
-		fmt.Fprintf(w, "Stage %d: releasing %s\n", i+1, strings.Join(names, ", "))
+		fmt.Fprintf(w, "Stage %d of %d: %s\n", i+1, len(stages), strings.Join(names, ", "))
+
+		if i > 0 {
+			if err := updateDownstreamPOMs(w, released, skipVersions, stage, ws, r, logDir, opts); err != nil {
+				fmt.Fprintf(w, "  Stage %d took %s\n", i+1, took(opts.now().Sub(stageStart)))
+				return err
+			}
+		}
 
 		var toSkip, toRelease []plan.Entry
 		for _, e := range stage {

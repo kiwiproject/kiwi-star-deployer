@@ -40,7 +40,9 @@ func TestWriter_ColorsLinesByTheirStart(t *testing.T) {
 		line string
 		want string
 	}{
-		{"stage header", "Stage 2: releasing kiwi-bom", boldCyan + "Stage 2: releasing kiwi-bom" + reset},
+		{"stage header", "Stage 2 of 3: kiwi-bom", boldCyan + "Stage 2 of 3: kiwi-bom" + reset},
+		{"stage header from an older version", "Stage 2: releasing kiwi-bom", boldCyan + "Stage 2: releasing kiwi-bom" + reset},
+		{"stage timing", "  Stage 2 took 3m0s", "  Stage 2 took 3m0s"},
 		{"done", "  done    kiwi  (log: /x/kiwi.log)", green + "  done    kiwi  (log: /x/kiwi.log)" + reset},
 		{"pom update done", "  done   POM update kiwi", green + "  done   POM update kiwi" + reset},
 		{"ci passed", "  CI passed kiwi", green + "  CI passed kiwi" + reset},
@@ -79,9 +81,9 @@ func TestWriter_FailureBeatsRetry(t *testing.T) {
 }
 
 func TestWriter_DimsTheStampAndColorsTheRest(t *testing.T) {
-	got := render(t, "21:40:21  Stage 1: releasing kiwi-parent\n")
+	got := render(t, "21:40:21  Stage 1 of 3: kiwi-parent\n")
 
-	want := dim + "21:40:21" + reset + "  " + boldCyan + "Stage 1: releasing kiwi-parent" + reset + "\n"
+	want := dim + "21:40:21" + reset + "  " + boldCyan + "Stage 1 of 3: kiwi-parent" + reset + "\n"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
