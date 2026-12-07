@@ -230,11 +230,11 @@ func TestExecute_multipleStages(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	out := buf.String()
-	if !strings.Contains(out, "Stage 1:") {
-		t.Errorf("expected Stage 1 in output:\n%s", out)
+	if !strings.Contains(out, "Stage 1 of 2: kiwi-parent\n") {
+		t.Errorf("expected Stage 1 of 2 in output:\n%s", out)
 	}
-	if !strings.Contains(out, "Stage 2:") {
-		t.Errorf("expected Stage 2 in output:\n%s", out)
+	if !strings.Contains(out, "Stage 2 of 2: kiwi\n") {
+		t.Errorf("expected Stage 2 of 2 in output:\n%s", out)
 	}
 }
 
@@ -1560,12 +1560,19 @@ func TestExecute_missingMilestoneFailsPOMUpdate(t *testing.T) {
 	opts := defaultOpts()
 	opts.IssueCreator = ic
 
-	err := release.Execute(&bytes.Buffer{}, stages, ws, fr, t.TempDir(), opts)
+	var buf bytes.Buffer
+	err := release.Execute(&buf, stages, ws, fr, t.TempDir(), opts)
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
 	if !strings.Contains(err.Error(), "does not exist as an open milestone") {
 		t.Errorf("expected milestone error, got: %v", err)
+	}
+	// The failed stage still ends with its timing line, under its header.
+	header := strings.Index(buf.String(), "Stage 2 of 2: kiwi\n")
+	took := strings.Index(buf.String(), "Stage 2 took ")
+	if header < 0 || took < header {
+		t.Errorf("expected the Stage 2 header followed by its timing line:\n%s", buf.String())
 	}
 	// 3 (kiwi-parent) + mvn versions + git status + git restore: the
 	// milestone is only looked up once there is a change to commit, and the
@@ -2308,8 +2315,8 @@ func TestExecute_sessionLogContainsNarrativeOutput(t *testing.T) {
 		t.Fatalf("reading session.log: %v", err)
 	}
 	content := string(data)
-	if !strings.Contains(content, "Stage 1:") {
-		t.Errorf("expected 'Stage 1:' in session.log:\n%s", content)
+	if !strings.Contains(content, "Stage 1 of 1:") {
+		t.Errorf("expected 'Stage 1 of 1:' in session.log:\n%s", content)
 	}
 	if !strings.Contains(content, "done") {
 		t.Errorf("expected 'done' in session.log:\n%s", content)
@@ -2436,7 +2443,8 @@ func TestExecute_messageColors_success(t *testing.T) {
 	}
 
 	colortest.Check(t, out,
-		colortest.Want{Contains: "Stage 1:", Code: colortest.BoldCyan},
+		colortest.Want{Contains: "Stage 1 of 2:", Code: colortest.BoldCyan},
+		colortest.Want{Contains: "Stage 2 of 2:", Code: colortest.BoldCyan},
 		colortest.Want{Contains: "done    kiwi-parent", Code: colortest.Green},
 		colortest.Want{Contains: "done   POM update kiwi", Code: colortest.Green},
 		colortest.Want{Contains: "CI passed kiwi", Code: colortest.Green},
@@ -2585,7 +2593,7 @@ func TestExecute_sessionLogAppendsOnResume(t *testing.T) {
 	if !strings.Contains(content, "--- resumed at") {
 		t.Errorf("expected resume separator in session.log:\n%s", content)
 	}
-	if !strings.Contains(content, "Stage 1:") {
+	if !strings.Contains(content, "Stage 1 of 1:") {
 		t.Errorf("expected new content after separator in session.log:\n%s", content)
 	}
 }
@@ -2933,5 +2941,76 @@ func TestExecute_noPinentryResetFailureStopsRetry(t *testing.T) {
 	}
 	if fr.CallCount() != 4 {
 		t.Errorf("expected no second mvn (4 calls), got %d", fr.CallCount())
+	}
+}
+
+func TestExecute_stageHeaderComesBeforeThatStagesPOMUpdate(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	addLibraryResponses(fr, "v2.9.0")                       // kiwi-parent
+	addPOMUpdateResponses(fr)                               // kiwi POM update
+	fr.AddResponse(&runner.Result{Stdout: "abc123\n"}, nil) // git rev-parse HEAD
+	addLibraryResponses(fr, "v2.5.0")                       // kiwi
+
+	stages := makeStages(
+		plan.Entry{Name: "kiwi-parent", Repo: "kiwiproject/kiwi-parent", Stage: 1, VersionPlan: mustPlan("kiwi-parent", "3.0.0-SNAPSHOT")},
+		plan.Entry{Name: "kiwi", Repo: "kiwiproject/kiwi", Stage: 2, DependsOn: []string{"kiwi-parent"}, VersionPlan: mustPlan("kiwi", "2.5.1-SNAPSHOT")},
+	)
+	opts := defaultOpts()
+	opts.CIChecker = &fakeCIChecker{}
+	opts.CIMaxWait = time.Minute
+	opts.CIPollInterval = time.Millisecond
+
+	var buf bytes.Buffer
+	if err := release.Execute(&buf, stages, ws, fr, t.TempDir(), opts); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out := buf.String()
+
+	// Everything in stage 2, including the POM update and CI wait that come
+	// before its release, is under its header, which comes after stage 1's
+	// timing line.
+	order := []string{
+		"Stage 1 of 2: kiwi-parent",
+		"Stage 1 took ",
+		"Stage 2 of 2: kiwi",
+		"done   POM update kiwi",
+		"CI passed kiwi",
+		"done    kiwi ",
+		"Stage 2 took ",
+	}
+	pos := 0
+	for _, want := range order {
+		i := strings.Index(out[pos:], want)
+		if i < 0 {
+			t.Fatalf("expected %q after position %d in:\n%s", want, pos, out)
+		}
+		pos += i + len(want)
+	}
+	if strings.Contains(out, "releasing") {
+		t.Errorf("the stage header should not say releasing:\n%s", out)
+	}
+}
+
+func TestExecute_stageHeaderShowsTheTotalNumberOfStages(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	for range 3 {
+		addLibraryResponses(fr, "v1.0.0")
+	}
+	stages := makeStages(
+		plan.Entry{Name: "a", Repo: "kiwiproject/a", Stage: 1, VersionPlan: mustPlan("a", "1.0.1-SNAPSHOT")},
+		plan.Entry{Name: "b", Repo: "kiwiproject/b", Stage: 2, VersionPlan: mustPlan("b", "1.0.1-SNAPSHOT")},
+		plan.Entry{Name: "c", Repo: "kiwiproject/c", Stage: 3, VersionPlan: mustPlan("c", "1.0.1-SNAPSHOT")},
+	)
+
+	var buf bytes.Buffer
+	if err := release.Execute(&buf, stages, ws, fr, t.TempDir(), defaultOpts()); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, want := range []string{"Stage 1 of 3: a\n", "Stage 2 of 3: b\n", "Stage 3 of 3: c\n"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("expected %q in:\n%s", want, buf.String())
+		}
 	}
 }

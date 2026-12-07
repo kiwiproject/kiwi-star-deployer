@@ -94,7 +94,7 @@ func TestShowLog_aResumedRunIDShowsTheNewestAttempt(t *testing.T) {
 
 func TestShowLog_colorsLikeTheConsoleOnlyWhenAsked(t *testing.T) {
 	logsDir := t.TempDir()
-	writeSessionLog(t, logsDir, "2026-01-15T09-30-00", "21:40:21  Stage 1: releasing kiwi\n")
+	writeSessionLog(t, logsDir, "2026-01-15T09-30-00", "21:40:21  Stage 1: releasing kiwi\n21:40:22  Stage 2 of 2: kiwi-bom\n")
 
 	colored, plain := outputFile(t), outputFile(t)
 	if err := showLog(context.Background(), colored, showOptions{Mode: "always", LogsDir: logsDir, Interval: time.Millisecond}); err != nil {
@@ -105,9 +105,11 @@ func TestShowLog_colorsLikeTheConsoleOnlyWhenAsked(t *testing.T) {
 	}
 
 	if got := contents(t, colored); !strings.Contains(got, "\x1b[1;36mStage 1: releasing kiwi") {
+		t.Errorf("expected the stage header from an older version in bold cyan, got %q", got)
+	} else if !strings.Contains(got, "\x1b[1;36mStage 2 of 2: kiwi-bom") {
 		t.Errorf("expected the stage header in bold cyan, got %q", got)
 	}
-	if got := contents(t, plain); got != "21:40:21  Stage 1: releasing kiwi\n" {
+	if got := contents(t, plain); got != "21:40:21  Stage 1: releasing kiwi\n21:40:22  Stage 2 of 2: kiwi-bom\n" {
 		t.Errorf("expected the log unchanged, got %q", got)
 	}
 }
