@@ -1232,6 +1232,13 @@ func TestExecute_ciVerificationFailureHalts(t *testing.T) {
 	if !strings.Contains(err.Error(), "CI verification") {
 		t.Errorf("expected 'CI verification' in error: %v", err)
 	}
+	// The console and session.log say which library failed and why, since
+	// Cobra's own final Error: line is on stderr and not in session.log.
+	for _, want := range []string{"FAILED  CI verify kiwi\n", "error:  CI failed: conclusion: failure\n"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("expected %q in the output, got:\n%s", want, buf.String())
+		}
+	}
 	// 3 (kiwi-parent) + 5 (POM update) + 1 (git rev-parse HEAD) = 9 calls; kiwi release never starts
 	if fr.CallCount() != 9 {
 		t.Errorf("expected 9 runner calls, got %d", fr.CallCount())
@@ -2487,6 +2494,37 @@ func TestExecute_messageColors_failedPOMUpdate(t *testing.T) {
 	}
 
 	colortest.Check(t, out, colortest.Want{Contains: "FAILED POM update kiwi", Code: colortest.Red})
+}
+
+func TestExecute_messageColors_failedCIVerify(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	fr := &runner.FakeRunner{}
+	addLibraryResponses(fr, "v2.9.0")                       // kiwi-parent
+	addPOMUpdateResponses(fr)                               // kiwi POM update
+	fr.AddResponse(&runner.Result{Stdout: "abc123\n"}, nil) // git rev-parse HEAD
+
+	stages := makeStages(
+		plan.Entry{Name: "kiwi-parent", Repo: "kiwiproject/kiwi-parent", Stage: 1, VersionPlan: mustPlan("kiwi-parent", "3.0.0-SNAPSHOT")},
+		plan.Entry{Name: "kiwi", Repo: "kiwiproject/kiwi", Stage: 2, DependsOn: []string{"kiwi-parent"}, VersionPlan: mustPlan("kiwi", "2.5.1-SNAPSHOT")},
+	)
+	opts := defaultOpts()
+	opts.CIChecker = &fakeCIChecker{err: errors.New("CI failed for kiwiproject/kiwi (run 1: https://github.com/kiwiproject/kiwi/actions/runs/1 conclusion: failure)")}
+	opts.CIMaxWait = time.Minute
+	opts.CIPollInterval = time.Millisecond
+
+	out, err := coloredOutput(t, func(w io.Writer) error {
+		return release.Execute(w, stages, ws, fr, t.TempDir(), opts)
+	})
+	if err == nil {
+		t.Fatal("expected the release to fail")
+	}
+
+	colortest.Check(t, out,
+		colortest.Want{Contains: "FAILED  CI verify kiwi", Code: colortest.Red},
+		colortest.Want{Contains: "error:  CI failed for kiwiproject/kiwi", Code: colortest.Red},
+		// The POM update itself succeeded.
+		colortest.Want{Contains: "done   POM update kiwi", Code: colortest.Green},
+	)
 }
 
 func TestExecute_messageColors_autoSkip(t *testing.T) {
