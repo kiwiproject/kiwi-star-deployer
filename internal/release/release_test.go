@@ -1539,9 +1539,10 @@ func TestExecute_missingMilestoneFailsPOMUpdate(t *testing.T) {
 	ws := workspace.New(dir, &prepareSuccessRunner{})
 
 	fr := &runner.FakeRunner{}
-	addLibraryResponses(fr, "v2.9.0") // kiwi-parent release succeeds
-	// no mvn/git responses queued for the POM update: the milestone check
-	// runs before mvn touches the working copy, so none of them are reached
+	addLibraryResponses(fr, "v2.9.0")                           // kiwi-parent release succeeds
+	fr.AddResponse(&runner.Result{}, nil)                       // mvn versions
+	fr.AddResponse(&runner.Result{Stdout: " M pom.xml\n"}, nil) // git status --porcelain: a change to commit
+	fr.AddResponse(&runner.Result{}, nil)                       // git restore . (restore)
 
 	stages := makeStages(
 		plan.Entry{Name: "kiwi-parent", Repo: "kiwiproject/kiwi-parent", Stage: 1, VersionPlan: mustPlan("kiwi-parent", "3.0.0-SNAPSHOT")},
@@ -1559,10 +1560,87 @@ func TestExecute_missingMilestoneFailsPOMUpdate(t *testing.T) {
 	if !strings.Contains(err.Error(), "does not exist as an open milestone") {
 		t.Errorf("expected milestone error, got: %v", err)
 	}
-	// 3 (kiwi-parent); the POM update's mvn/git calls never run since the
-	// milestone check fails before any of them
-	if fr.CallCount() != 3 {
-		t.Errorf("expected 3 runner calls, got %d", fr.CallCount())
+	// 3 (kiwi-parent) + mvn versions + git status + git restore: the
+	// milestone is only looked up once there is a change to commit, and the
+	// change is then discarded so the workspace is left clean. Nothing is
+	// added, committed or pushed.
+	if fr.CallCount() != 6 {
+		t.Fatalf("expected 6 runner calls, got %d", fr.CallCount())
+	}
+	restore := fr.Calls[5]
+	if restore.Command != "git" || strings.Join(restore.Args, " ") != "restore ." {
+		t.Errorf("expected the working copy to be restored with git restore ., got %s %v", restore.Command, restore.Args)
+	}
+	if len(ic.created) != 0 {
+		t.Errorf("expected no issues created, got %d", len(ic.created))
+	}
+}
+
+// If discarding mvn's edits fails, the error says so next to the milestone
+// error, so the user is told the workspace is dirty without reading the log.
+func TestExecute_missingMilestoneReportsFailedRestore(t *testing.T) {
+	dir := t.TempDir()
+	ws := workspace.New(dir, &prepareSuccessRunner{})
+
+	fr := &runner.FakeRunner{}
+	addLibraryResponses(fr, "v2.9.0")                           // kiwi-parent release succeeds
+	fr.AddResponse(&runner.Result{}, nil)                       // mvn versions
+	fr.AddResponse(&runner.Result{Stdout: " M pom.xml\n"}, nil) // git status --porcelain
+	fr.AddResponse(nil, errors.New("exit status 1"))            // git restore . fails
+
+	stages := makeStages(
+		plan.Entry{Name: "kiwi-parent", Repo: "kiwiproject/kiwi-parent", Stage: 1, VersionPlan: mustPlan("kiwi-parent", "3.0.0-SNAPSHOT")},
+		plan.Entry{Name: "kiwi", Repo: "kiwiproject/kiwi", Stage: 2, DependsOn: []string{"kiwi-parent"}, VersionPlan: mustPlan("kiwi", "2.5.1-SNAPSHOT")},
+	)
+
+	opts := defaultOpts()
+	opts.IssueCreator = &fakeIssueCreator{listErr: errors.New(`milestone "2.5.1" does not exist as an open milestone on kiwiproject/kiwi; create it before releasing`)}
+
+	err := release.Execute(&bytes.Buffer{}, stages, ws, fr, t.TempDir(), opts)
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	for _, want := range []string{"does not exist as an open milestone", "working copy could not be restored", "git restore ."} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("expected %q in the error, got: %v", want, err)
+		}
+	}
+}
+
+// A library released earlier in the run but not recorded as completed (the run
+// was stopped while it waited for Maven Central) already has the dependency
+// versions it would be bumped to, so its POM update has nothing to commit. Its
+// next milestone does not exist yet, because the changelog step creates it, so
+// looking it up would fail a --resume before anything is released (#147).
+func TestExecute_releasedLibraryNotRecordedNeedsNoMilestoneLookup(t *testing.T) {
+	dir := t.TempDir()
+	ws := workspace.New(dir, &prepareSuccessRunner{})
+
+	fr := &runner.FakeRunner{}
+	addLibraryResponses(fr, "v2.9.0")               // kiwi-parent release
+	fr.AddResponse(&runner.Result{}, nil)           // mvn versions: already at the released versions
+	fr.AddResponse(&runner.Result{Stdout: ""}, nil) // git status --porcelain: nothing to commit
+	addLibraryResponses(fr, "v2.5.0")               // kiwi release
+
+	stages := makeStages(
+		plan.Entry{Name: "kiwi-parent", Repo: "kiwiproject/kiwi-parent", Stage: 1, VersionPlan: mustPlan("kiwi-parent", "3.0.0-SNAPSHOT")},
+		plan.Entry{Name: "kiwi", Repo: "kiwiproject/kiwi", Stage: 2, DependsOn: []string{"kiwi-parent"}, VersionPlan: mustPlan("kiwi", "2.5.1-SNAPSHOT")},
+	)
+
+	ic := &fakeIssueCreator{listErr: errors.New(`milestone "2.5.1" does not exist as an open milestone on kiwiproject/kiwi; create it before releasing`)}
+	opts := defaultOpts()
+	opts.IssueCreator = ic
+
+	var buf bytes.Buffer
+	if err := release.Execute(&buf, stages, ws, fr, t.TempDir(), opts); err != nil {
+		t.Fatalf("unexpected error: %v\n%s", err, buf.String())
+	}
+	// 3 (kiwi-parent) + 2 (mvn versions + git status, no commit) + 3 (kiwi)
+	if fr.CallCount() != 8 {
+		t.Errorf("expected 8 runner calls (no add/commit/push/restore), got %d", fr.CallCount())
+	}
+	if len(ic.created) != 0 {
+		t.Errorf("expected no issues created, got %d", len(ic.created))
 	}
 }
 
