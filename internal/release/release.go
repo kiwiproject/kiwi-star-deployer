@@ -739,25 +739,8 @@ func releaseLibrary(entry plan.Entry, ws *workspace.Workspace, r runner.Runner, 
 		return libraryResult{name: entry.Name, logFile: logFile, output: buf.String(), failedStep: state.StepMavenRelease, err: err}
 	}
 
-	if _, err := r.Run(runner.Options{
-		Command: "mvn",
-		Args: []string{
-			"-B",
-			"clean",
-			"release:clean",
-			"release:prepare",
-			"release:perform",
-			"-Darguments=-DskipTests",
-			"-DreleaseVersion=" + vp.ReleaseVersion,
-			"-DdevelopmentVersion=" + vp.NextDevVersion,
-			"-e",
-		},
-		WorkingDir: repoDir,
-		Stdout:     out,
-		Stderr:     out,
-		Timeout:    opts.MavenTimeout,
-	}); err != nil {
-		return libraryResult{name: entry.Name, logFile: logFile, output: buf.String(), failedStep: state.StepMavenRelease, err: fmt.Errorf("mvn release: %w", err)}
+	if err := runMavenRelease(r, vp, repoDir, out, &buf, opts); err != nil {
+		return libraryResult{name: entry.Name, logFile: logFile, output: buf.String(), failedStep: state.StepMavenRelease, err: err}
 	}
 
 	if err := opts.Checker.Wait(out, opts.GroupID, entry.Name, vp.ReleaseVersion, opts.MaxWait, opts.PollInterval); err != nil {
@@ -1076,4 +1059,88 @@ func gitCommitMessage(logLine string) string {
 func extractReleaseVersion(msg string) string {
 	const prefix = "[maven-release-plugin] prepare release "
 	return strings.TrimPrefix(strings.TrimPrefix(msg, prefix), "v")
+}
+
+// noPinentry is what gpg prints when gpg-agent needs the passphrase but mvn -B
+// forbids it from launching pinentry. It has happened to one library in a
+// large stage even with a warm agent (#149), so it is treated as transient.
+const noPinentry = "No pinentry"
+
+// runMavenRelease runs mvn release:prepare release:perform for one library.
+// If it fails with a gpg "No pinentry" error, which happens in the verify
+// build before anything is published, it resets the workspace, warms the agent
+// again and runs mvn once more. output holds what mvn has written so far, to
+// look for that error.
+func runMavenRelease(r runner.Runner, vp version.Plan, repoDir string, out io.Writer, output *bytes.Buffer, opts Options) error {
+	err := runMaven(r, vp, repoDir, out, opts)
+	if err == nil {
+		return nil
+	}
+	if !strings.Contains(output.String(), noPinentry) {
+		return fmt.Errorf("mvn release: %w", err)
+	}
+
+	// release:prepare creates the tag only after its verify build, so a signing
+	// failure there means nothing was published. If the tag exists, the failure
+	// came later and a rerun is not safe.
+	tag := "v" + vp.ReleaseVersion
+	tagged, tagErr := r.Run(runner.Options{Command: "git", Args: []string{"tag", "-l", tag}, WorkingDir: repoDir})
+	if tagErr != nil {
+		return fmt.Errorf("mvn release: %w (not retrying: could not check for tag %s: %v)", err, tag, tagErr)
+	}
+	if strings.TrimSpace(tagged.Stdout) != "" {
+		return fmt.Errorf("mvn release: %w (not retrying: tag %s already exists)", err, tag)
+	}
+
+	fmt.Fprintf(out, "mvn release failed with %q; will retry after resetting the workspace (attempt 2 of 2)\n", noPinentry)
+	for _, args := range [][]string{{"reset", "--hard"}, {"clean", "-fd"}} {
+		if _, resetErr := r.Run(runner.Options{Command: "git", Args: args, WorkingDir: repoDir, Stdout: out, Stderr: out}); resetErr != nil {
+			return fmt.Errorf("mvn release: %w (not retrying: git %s failed: %v)", err, strings.Join(args, " "), resetErr)
+		}
+	}
+	if opts.WarmSigning != nil {
+		if warmErr := opts.WarmSigning(); warmErr != nil {
+			return fmt.Errorf("mvn release: %w (not retrying: %v)", err, warmErr)
+		}
+	}
+
+	seen := output.Len()
+	err = runMaven(r, vp, repoDir, out, opts)
+	if err == nil {
+		return nil
+	}
+
+	// The retry can get past release:prepare and fail later, so check the tag
+	// again before suggesting that the workspace is safe to reset.
+	if tagged, tagErr := r.Run(runner.Options{Command: "git", Args: []string{"tag", "-l", tag}, WorkingDir: repoDir}); tagErr != nil || strings.TrimSpace(tagged.Stdout) != "" {
+		return fmt.Errorf("mvn release: %w (the retry may have tagged %s, so check what was published before resuming)", err, tag)
+	}
+	reason := "the retry failed"
+	if strings.Contains(output.String()[seen:], noPinentry) {
+		reason = fmt.Sprintf("failed twice with %q, which is usually transient", noPinentry)
+	}
+	return fmt.Errorf("mvn release: %w (%s; nothing was published: run 'git -C %s reset --hard && git -C %s clean -fd', then --resume)", err, reason, repoDir, repoDir)
+}
+
+// runMaven runs one mvn release:prepare release:perform attempt.
+func runMaven(r runner.Runner, vp version.Plan, repoDir string, out io.Writer, opts Options) error {
+	_, err := r.Run(runner.Options{
+		Command: "mvn",
+		Args: []string{
+			"-B",
+			"clean",
+			"release:clean",
+			"release:prepare",
+			"release:perform",
+			"-Darguments=-DskipTests",
+			"-DreleaseVersion=" + vp.ReleaseVersion,
+			"-DdevelopmentVersion=" + vp.NextDevVersion,
+			"-e",
+		},
+		WorkingDir: repoDir,
+		Stdout:     out,
+		Stderr:     out,
+		Timeout:    opts.MavenTimeout,
+	})
+	return err
 }
