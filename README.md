@@ -668,8 +668,8 @@ each check that found nothing. Any other answer, such as an HTTP 429 from rate
 limiting, is shown as `could not check (HTTP 429)` instead, so a throttled
 check is not mistaken for a slow publish. Every request to Maven Central
 identifies itself with a `User-Agent` such as `kiwi-star-deployer/v1.3.1
-(+https://github.com/kiwiproject/kiwi-star-deployer)`, because Central rejects
-the default one that Go's HTTP client sends.
+(+https://github.com/kiwiproject/kiwi-star-deployer)`, because Central has
+answered 429 to the default one that Go's HTTP client sends.
 
 The progress output also says how long things took. Each `done` line has the
 library's release time, such as `done    kiwi  (7m12s, log: ...)`, and each
