@@ -129,6 +129,15 @@ path sees it and reports success — while the milestones are left stale.
 
 ## Scenario 5: redoing a release
 
+**Immutable releases:** if the repository has GitHub immutable releases
+enabled (kiwi-star-deployer does, and so may the libraries), the steps
+below do not work: once a GitHub release is deleted, its tag name can never
+be used for a release again ("tag_name was used by an immutable release"),
+and the tag cannot simply be recreated. Roll forward with the next version
+instead. This is how 1.3.1 ended up as a tag with no release, and 1.3.2 was
+released in its place. The steps below apply only to a repository without
+immutable releases.
+
 Prefer rolling forward. Maven Central is immutable, so once a version is
 actually deployed, releasing "again" at the same version isn't possible —
 the next normal release cycle picks up any additional fix commits.
