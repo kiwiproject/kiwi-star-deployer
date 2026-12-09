@@ -12,6 +12,9 @@ import (
 	"github.com/kiwiproject/kiwi-star-deployer/internal/runner"
 )
 
+// repoFlag is the gh flag that names the repository.
+const repoFlag = "--repo"
+
 // GHChecker verifies GitHub Actions CI passes after a POM update push.
 // It polls gh run list to discover runs triggered by the push commit, then
 // polls gh run view until all discovered runs complete successfully.
@@ -251,7 +254,7 @@ func (c *GHChecker) listRuns(repo, commitSHA string) ([]int64, error) {
 		Command: "gh",
 		Args: []string{
 			"run", "list",
-			"--repo", repo,
+			repoFlag, repo,
 			"--commit", commitSHA,
 			"--event", "push",
 			"--json", "databaseId,status",
@@ -278,7 +281,7 @@ func (c *GHChecker) viewRun(repo string, runID int64) (*ghRun, error) {
 		Args: []string{
 			"run", "view",
 			fmt.Sprintf("%d", runID),
-			"--repo", repo,
+			repoFlag, repo,
 			"--json", "status,conclusion,attempt",
 		},
 	})
@@ -306,7 +309,7 @@ func (c *GHChecker) rerun(w io.Writer, repo string, runID int64) error {
 	id := strconv.FormatInt(runID, 10)
 	_, err := c.Runner.Run(runner.Options{
 		Command: "gh",
-		Args:    []string{"run", "rerun", id, "--repo", repo, "--failed"},
+		Args:    []string{"run", "rerun", id, repoFlag, repo, "--failed"},
 	})
 	if err == nil {
 		return nil
@@ -314,7 +317,7 @@ func (c *GHChecker) rerun(w io.Writer, repo string, runID int64) error {
 	fmt.Fprintf(w, "    CI: run %d could not re-run only the failed jobs (%v); asking GitHub to re-run all jobs\n", runID, err)
 	if _, allErr := c.Runner.Run(runner.Options{
 		Command: "gh",
-		Args:    []string{"run", "rerun", id, "--repo", repo},
+		Args:    []string{"run", "rerun", id, repoFlag, repo},
 	}); allErr != nil {
 		return fmt.Errorf("gh run rerun %s --failed: %v; gh run rerun %s: %w", id, err, id, allErr)
 	}

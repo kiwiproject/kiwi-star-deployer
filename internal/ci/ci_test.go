@@ -565,41 +565,37 @@ func TestGHChecker_rerunsAreLimited(t *testing.T) {
 	}
 }
 
-func TestGHChecker_onlySomeConclusionsAreRerun(t *testing.T) {
-	tests := []struct {
-		conclusion string
-		rerun      bool
-	}{
-		{"failure", true},
-		{"timed_out", true},
-		{"cancelled", true},
-		{"startup_failure", true},
-		{"action_required", false},
-		{"skipped", false},
-		{"neutral", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.conclusion, func(t *testing.T) {
+func TestGHChecker_rerunnableConclusionsAreRerun(t *testing.T) {
+	for _, conclusion := range []string{"failure", "timed_out", "cancelled", "startup_failure"} {
+		t.Run(conclusion, func(t *testing.T) {
 			fr := &runner.FakeRunner{}
 			fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
-			fr.AddResponse(&runner.Result{Stdout: runAt("completed", tt.conclusion, 1)}, nil)
-			if tt.rerun {
-				fr.AddResponse(&runner.Result{}, nil) // gh run rerun
-				fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
-				fr.AddResponse(&runner.Result{Stdout: runAt("completed", "success", 2)}, nil)
-			}
+			fr.AddResponse(&runner.Result{Stdout: runAt("completed", conclusion, 1)}, nil)
+			fr.AddResponse(&runner.Result{}, nil) // gh run rerun
+			fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+			fr.AddResponse(&runner.Result{Stdout: runAt("completed", "success", 2)}, nil)
 
 			err := rerunChecker(fr, 1).Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond)
-			if tt.rerun && err != nil {
+			if err != nil {
 				t.Errorf("expected the re-run to be requested and to pass, got: %v", err)
 			}
-			if !tt.rerun {
-				if err == nil || !strings.Contains(err.Error(), tt.conclusion) {
-					t.Errorf("expected an immediate failure mentioning %q, got: %v", tt.conclusion, err)
-				}
-				if fr.CallCount() != 2 {
-					t.Errorf("expected no re-run (2 calls), got %d", fr.CallCount())
-				}
+		})
+	}
+}
+
+func TestGHChecker_otherConclusionsAreNotRerun(t *testing.T) {
+	for _, conclusion := range []string{"action_required", "skipped", "neutral"} {
+		t.Run(conclusion, func(t *testing.T) {
+			fr := &runner.FakeRunner{}
+			fr.AddResponse(&runner.Result{Stdout: runListOne}, nil)
+			fr.AddResponse(&runner.Result{Stdout: runAt("completed", conclusion, 1)}, nil)
+
+			err := rerunChecker(fr, 1).Wait(&bytes.Buffer{}, "kiwiproject/kiwi", "abc123def456", time.Minute, time.Millisecond)
+			if err == nil || !strings.Contains(err.Error(), conclusion) {
+				t.Errorf("expected an immediate failure mentioning %q, got: %v", conclusion, err)
+			}
+			if fr.CallCount() != 2 {
+				t.Errorf("expected no re-run (2 calls), got %d", fr.CallCount())
 			}
 		})
 	}
