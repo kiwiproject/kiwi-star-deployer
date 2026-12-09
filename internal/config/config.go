@@ -31,6 +31,7 @@ type Settings struct {
 	MavenCentralPollInterval Duration `toml:"maven_central_poll_interval"`
 	CIMaxWait                Duration `toml:"ci_max_wait"`
 	CIPollInterval           Duration `toml:"ci_poll_interval"`
+	CIRerunAttempts          int      `toml:"ci_rerun_attempts"`
 	LogRetentionDays         int      `toml:"log_retention_days"`
 	DependencyBumpIssueLabel string   `toml:"dependency_bump_issue_label"`
 }
@@ -77,6 +78,10 @@ func Load(path string) (*Config, error) {
 		}
 		return nil, fmt.Errorf("config contains unrecognized keys: %s", strings.Join(names, ", "))
 	}
+	// Zero turns re-runs off, so only a missing value gets the default.
+	if !md.IsDefined("settings", "ci_rerun_attempts") {
+		cfg.Settings.CIRerunAttempts = defaultCIRerunAttempts
+	}
 	applyDefaults(&cfg)
 	if err := expandPaths(&cfg); err != nil {
 		return nil, err
@@ -86,6 +91,10 @@ func Load(path string) (*Config, error) {
 	}
 	return &cfg, nil
 }
+
+// defaultCIRerunAttempts is how many times a failed CI run is re-run before the
+// release halts.
+const defaultCIRerunAttempts = 1
 
 func applyDefaults(cfg *Config) {
 	if cfg.Settings.Workspace == "" {

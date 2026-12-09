@@ -12,6 +12,9 @@ import (
 	"github.com/kiwiproject/kiwi-star-deployer/internal/runner"
 )
 
+// repoFlag is the gh flag that names the repository.
+const repoFlag = "--repo"
+
 // GHChecker verifies GitHub Actions CI passes after a POM update push.
 // It polls gh run list to discover runs triggered by the push commit, then
 // polls gh run view until all discovered runs complete successfully.
@@ -20,6 +23,9 @@ type GHChecker struct {
 	// MaxPollErrors is how many gh poll calls in a row may fail before Wait
 	// gives up. Zero or less means defaultMaxPollErrors (3).
 	MaxPollErrors int
+	// MaxReruns is how many times Wait re-runs a failed run before reporting
+	// the failure. Zero or less never re-runs.
+	MaxReruns int
 }
 
 // defaultMaxPollErrors tolerates the occasional transient gh failure (a
@@ -31,10 +37,30 @@ type ghRun struct {
 	DatabaseID int64  `json:"databaseId"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
+	// Attempt counts how many times the run has been run; a re-run keeps the
+	// run's ID and raises this.
+	Attempt int `json:"attempt"`
+}
+
+// rerunnable says whether a run that completed with this conclusion is worth
+// re-running: a failure, and the conclusions that can come from GitHub or its
+// runners rather than from the code (a timeout, a cancelled or never started
+// run). action_required waits for a person to approve it, and a skipped or
+// neutral run is not flakiness, so those are reported at once.
+func rerunnable(conclusion string) bool {
+	switch conclusion {
+	case "failure", "timed_out", "cancelled", "startup_failure":
+		return true
+	}
+	return false
 }
 
 // Wait blocks until all push-triggered CI runs for commitSHA on repo succeed,
 // or until maxWait is exceeded. An error is returned if any run fails or times out.
+//
+// A run that completes with a re-runnable conclusion is re-run, up to
+// MaxReruns times, and waited for again under the same ID; each re-run gets a
+// fresh maxWait.
 //
 // listRuns is called on every poll cycle so that runs which appear shortly after
 // the push (due to GitHub queuing delay) are not missed.
@@ -54,6 +80,12 @@ func (c *GHChecker) Wait(w io.Writer, repo, commitSHA string, maxWait, interval 
 	// keeps returning it in subsequent cycles.
 	known := make(map[int64]struct{})
 	pending := make(map[int64]struct{})
+
+	// reruns counts the re-runs requested for each run, and rerunAttempt is the
+	// attempt number a re-run will show once it has started: until the run
+	// reports it, a completed result is the old attempt's, not a new failure.
+	reruns := make(map[int64]int)
+	rerunAttempt := make(map[int64]int)
 
 	// checkedWorkflows ensures the active-workflow query runs at most once,
 	// the first time a poll finds no runs.
@@ -144,13 +176,44 @@ func (c *GHChecker) Wait(w io.Writer, repo, commitSHA string, maxWait, interval 
 				}
 				continue
 			}
+			if want := rerunAttempt[id]; want > 0 {
+				// A run that is no longer completed has started its re-run
+				// whatever attempt number it reports.
+				if run.Attempt < want && run.Status == "completed" {
+					fmt.Fprintf(w, "    CI: run %d waiting for the re-run to start\n", id)
+					continue
+				}
+				delete(rerunAttempt, id)
+			}
 			if run.Status != "completed" {
 				fmt.Fprintf(w, "    CI: run %d status: %s\n", id, run.Status)
 				continue
 			}
 			if run.Conclusion != "success" {
-				return fmt.Errorf("CI failed for %s (run %d: https://github.com/%s/actions/runs/%d conclusion: %s)",
-					repo, id, repo, id, run.Conclusion)
+				url := fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, id)
+				msg := fmt.Sprintf("CI failed for %s (run %d: %s conclusion: %s", repo, id, url, run.Conclusion)
+				if reruns[id] > 0 {
+					msg += fmt.Sprintf(", still failing after %d re-run%s", reruns[id], plural(reruns[id]))
+				}
+				msg += ")"
+				if !rerunnable(run.Conclusion) || reruns[id] >= c.MaxReruns {
+					return errors.New(msg)
+				}
+				fmt.Fprintf(w, "    CI: run %d failed (conclusion: %s, %s); asking GitHub to re-run the failed jobs (re-run %d of %d)\n",
+					id, run.Conclusion, url, reruns[id]+1, c.MaxReruns)
+				if err := c.rerun(w, repo, id); err != nil {
+					return fmt.Errorf("%s; could not re-run it: %w", msg, err)
+				}
+				reruns[id]++
+				// Without an attempt number in the output there is nothing to
+				// wait for, and the re-run is picked up by its status.
+				if run.Attempt > 0 {
+					rerunAttempt[id] = run.Attempt + 1
+				}
+				// The deadline is shared by all the runs, so a re-run of one
+				// restarts it for every run still pending.
+				deadline = time.Now().Add(maxWait)
+				continue
 			}
 			delete(pending, id)
 		}
@@ -191,7 +254,7 @@ func (c *GHChecker) listRuns(repo, commitSHA string) ([]int64, error) {
 		Command: "gh",
 		Args: []string{
 			"run", "list",
-			"--repo", repo,
+			repoFlag, repo,
 			"--commit", commitSHA,
 			"--event", "push",
 			"--json", "databaseId,status",
@@ -218,8 +281,8 @@ func (c *GHChecker) viewRun(repo string, runID int64) (*ghRun, error) {
 		Args: []string{
 			"run", "view",
 			fmt.Sprintf("%d", runID),
-			"--repo", repo,
-			"--json", "status,conclusion",
+			repoFlag, repo,
+			"--json", "status,conclusion,attempt",
 		},
 	})
 	if err != nil {
@@ -230,4 +293,33 @@ func (c *GHChecker) viewRun(repo string, runID int64) (*ghRun, error) {
 		return nil, fmt.Errorf("parsing gh run view output: %w", err)
 	}
 	return &run, nil
+}
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+// rerun asks GitHub to re-run the failed jobs of a run. GitHub's documentation
+// does not say what that does for a run that was cancelled, timed out or never
+// started (which may have no jobs), so if it is refused, all jobs are re-run.
+func (c *GHChecker) rerun(w io.Writer, repo string, runID int64) error {
+	id := strconv.FormatInt(runID, 10)
+	_, err := c.Runner.Run(runner.Options{
+		Command: "gh",
+		Args:    []string{"run", "rerun", id, repoFlag, repo, "--failed"},
+	})
+	if err == nil {
+		return nil
+	}
+	fmt.Fprintf(w, "    CI: run %d could not re-run only the failed jobs (%v); asking GitHub to re-run all jobs\n", runID, err)
+	if _, allErr := c.Runner.Run(runner.Options{
+		Command: "gh",
+		Args:    []string{"run", "rerun", id, repoFlag, repo},
+	}); allErr != nil {
+		return fmt.Errorf("gh run rerun %s --failed: %v; gh run rerun %s: %w", id, err, id, allErr)
+	}
+	return nil
 }

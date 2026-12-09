@@ -173,6 +173,11 @@ ci_max_wait = "30m"
 # Default: 30s
 ci_poll_interval = "30s"
 
+# How many times a CI run that failed after a POM update is re-run before the
+# release halts. 0 turns re-runs off; see "CI re-runs" below.
+# Default: 1
+ci_rerun_attempts = 1
+
 # Age in days after which run log directories are automatically deleted at
 # the end of a successful release. 0 disables auto-purge.
 # Default: 0
@@ -217,6 +222,7 @@ depends_on = ["kiwi-parent", "kiwi-bom", "kiwi"]
 | `maven_central_poll_interval` | duration | `30s` | Poll interval for Maven Central |
 | `ci_max_wait` | duration | `30m` | Max wait for CI runs to complete |
 | `ci_poll_interval` | duration | `30s` | Poll interval for CI runs |
+| `ci_rerun_attempts` | int | `1` | How many times to re-run a failed CI run after a POM update before halting; `0` turns re-runs off |
 | `log_retention_days` | int | `0` | Auto-purge run logs older than this many days after each successful release; `0` disables auto-purge |
 
 Duration values use Go duration syntax: `30s`, `5m`, `1h30m`.
@@ -690,6 +696,28 @@ previous release); a missing milestone fails the run rather than being
 created automatically. Pass `--create-dependency-bump-issues=false` to skip
 this and leave POM update commits exactly as they were before this feature
 existed.
+
+#### CI re-runs
+
+CI sometimes fails for reasons that have nothing to do with the bump: a flaky
+test, or GitHub itself. So when a run fails after a POM update, the tool
+re-runs it, `ci_rerun_attempts` times (once by default), and keeps waiting on
+the same run, with a fresh `ci_max_wait` for each re-run. The console says so
+plainly, with the run's URL, such as `CI: run 123 failed (conclusion: failure,
+https://github.com/...); asking GitHub to re-run the failed jobs (re-run 1 of 1)`. A run
+that fails again after the last re-run halts the release as before, and the
+error says how many re-runs were tried.
+
+It asks GitHub to re-run only the failed jobs (`gh run rerun --failed`); if
+GitHub refuses that, for example because a run that never started has no jobs,
+it asks for all of the jobs to be re-run. The wait for CI restarts at
+`ci_max_wait` each time a run is re-run, for all the runs of that commit. It re-runs runs that ended as `failure`, `timed_out`, `cancelled`
+or `startup_failure`, and reports any other conclusion, such as
+`action_required`, at once. Because a real failure fails again, re-running
+costs time, not correctness, but it can also let a flaky test that hides a real
+bug pass, so keep the number small, or set `ci_rerun_attempts = 0` to turn it
+off. A `release --resume` that finds a failed run on a commit that was already
+pushed re-runs it in the same way.
 
 If any library in a stage fails, the entire run halts. Use `kiwi-star-deployer status`
 to see what completed, then `kiwi-star-deployer release --resume` to pick up

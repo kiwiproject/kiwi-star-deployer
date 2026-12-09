@@ -314,6 +314,17 @@ ci_poll_interval = "-1s"
 			wantErr: "ci_poll_interval must be positive",
 		},
 		{
+			name: "ci_rerun_attempts negative",
+			content: `
+[library.kiwi]
+repo = "kiwiproject/kiwi"
+
+[settings]
+ci_rerun_attempts = -1
+`,
+			wantErr: "ci_rerun_attempts must not be negative",
+		},
+		{
 			name: "log_retention_days negative",
 			content: `
 [library.kiwi]
@@ -364,4 +375,38 @@ func writeTempTOML(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return f.Name()
+}
+
+func TestLoad_ciRerunAttempts(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings string
+		want     int
+	}{
+		{"unset means one re-run", "", 1},
+		{"zero turns re-runs off", "ci_rerun_attempts = 0", 0},
+		{"positive is kept", "ci_rerun_attempts = 2", 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeTempTOML(t, "[library.kiwi]\nrepo = \"kiwiproject/kiwi\"\n\n[settings]\n"+tt.settings+"\n")
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.Settings.CIRerunAttempts != tt.want {
+				t.Errorf("ci_rerun_attempts: got %d, want %d", cfg.Settings.CIRerunAttempts, tt.want)
+			}
+		})
+	}
+}
+
+func TestLoad_ciRerunAttemptsDefaultsWithoutASettingsTable(t *testing.T) {
+	cfg, err := config.Load("testdata/minimal.toml")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Settings.CIRerunAttempts != 1 {
+		t.Errorf("ci_rerun_attempts: got %d, want 1", cfg.Settings.CIRerunAttempts)
+	}
 }

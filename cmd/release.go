@@ -183,7 +183,7 @@ func runRelease(_ *cobra.Command, _ []string) error {
 		ChangelogSummaries:       summaries,
 		ChangelogSummaryFiles:    summaryFiles,
 		SkipUnchanged:            !noAutoSkip,
-		CIChecker:                &ci.GHChecker{Runner: r},
+		CIChecker:                &ci.GHChecker{Runner: r, MaxReruns: cfg.Settings.CIRerunAttempts},
 		CIMaxWait:                time.Duration(cfg.Settings.CIMaxWait),
 		CIPollInterval:           time.Duration(cfg.Settings.CIPollInterval),
 		DependencyBumpIssueLabel: cfg.Settings.DependencyBumpIssueLabel,
