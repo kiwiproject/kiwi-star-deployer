@@ -526,9 +526,9 @@ func TestGHChecker_failedRunIsRerunAndPasses(t *testing.T) {
 	}
 	out := buf.String()
 	for _, want := range []string{
-		"CI: run 1 failed (conclusion: failure, https://github.com/kiwiproject/kiwi/actions/runs/1); asking GitHub to re-run the failed jobs (re-run 1 of 1)",
-		"CI: run 1 waiting for the re-run to start",
-		"CI: run 1 status: in_progress",
+		"CI kiwi: run 1 failed (conclusion: failure, https://github.com/kiwiproject/kiwi/actions/runs/1); asking GitHub to re-run the failed jobs (re-run 1 of 1)",
+		"CI kiwi: run 1 waiting for the re-run to start",
+		"CI kiwi: run 1 status: in_progress",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in output:\n%s", want, out)

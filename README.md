@@ -19,7 +19,7 @@ is tedious and error-prone. `kiwi-star-deployer` automates the full sequence:
 2. Releases all libraries in each stage in parallel using `mvn release:perform`
 3. Waits for each library to appear in Maven Central
 4. Generates a changelog and closes the GitHub milestone for each library
-5. Updates downstream POM files and verifies CI passes before the next stage
+5. Updates downstream POM files, in parallel, and verifies CI passes before the next stage
 6. Writes incremental state so a failed run can be resumed from where it left off
 
 If a release has already gone wrong, see [RUNBOOK.md](RUNBOOK.md) for
@@ -170,8 +170,8 @@ ci_max_wait = "30m"
 # How often to poll GitHub Actions while waiting for CI to complete. A poll
 # that fails (for example on a transient GitHub error) is retried on the next
 # cycle; the wait fails only after three failed polls in a row.
-# Default: 30s
-ci_poll_interval = "30s"
+# Default: 1m
+ci_poll_interval = "1m"
 
 # How many times a CI run that failed after a POM update is re-run before the
 # release halts. 0 turns re-runs off; see "CI re-runs" below.
@@ -221,7 +221,7 @@ depends_on = ["kiwi-parent", "kiwi-bom", "kiwi"]
 | `maven_central_max_wait` | duration | `1h` | Max wait for Maven Central publication |
 | `maven_central_poll_interval` | duration | `30s` | Poll interval for Maven Central |
 | `ci_max_wait` | duration | `30m` | Max wait for CI runs to complete |
-| `ci_poll_interval` | duration | `30s` | Poll interval for CI runs |
+| `ci_poll_interval` | duration | `1m` | Poll interval for CI runs; see "Parallel POM updates" |
 | `ci_rerun_attempts` | int | `1` | How many times to re-run a failed CI run after a POM update before halting; `0` turns re-runs off |
 | `log_retention_days` | int | `0` | Auto-purge run logs older than this many days after each successful release; `0` disables auto-purge |
 
@@ -703,7 +703,7 @@ CI sometimes fails for reasons that have nothing to do with the bump: a flaky
 test, or GitHub itself. So when a run fails after a POM update, the tool
 re-runs it, `ci_rerun_attempts` times (once by default), and keeps waiting on
 the same run, with a fresh `ci_max_wait` for each re-run. The console says so
-plainly, with the run's URL, such as `CI: run 123 failed (conclusion: failure,
+plainly, with the run's URL, such as `CI kiwi: run 123 failed (conclusion: failure,
 https://github.com/...); asking GitHub to re-run the failed jobs (re-run 1 of 1)`. A run
 that fails again after the last re-run halts the release as before, and the
 error says how many re-runs were tried.
@@ -718,6 +718,23 @@ costs time, not correctness, but it can also let a flaky test that hides a real
 bug pass, so keep the number small, or set `ci_rerun_attempts = 0` to turn it
 off. A `release --resume` that finds a failed run on a commit that was already
 pushed re-runs it in the same way.
+
+#### Parallel POM updates
+
+Within a stage, the POM updates run in parallel, each with its own CI wait, the
+way the releases do, so a stage with eight libraries waits for the slowest of
+the eight CI runs instead of for all eight in turn. The CI lines name their
+library (`CI kiwi-test: run 123 status: in_progress`) so that lines from
+libraries waiting at the same time can be told apart. If an update or its CI
+fails, the others still finish, so that `--resume` starts from settled
+workspaces; every failure is printed, the state file records the first in stage
+order, and the error says how many others failed. No library of the stage is
+released after any of its updates fails. The halt therefore comes only once every library of the stage has finished, so a failure that happens early can wait for the slowest CI run, including its re-runs.
+
+Each library polls GitHub about twice a cycle, so a stage of eight libraries
+makes about 15 calls a minute at the default `ci_poll_interval` of `1m`, well
+under GitHub's limit of 5,000 requests an hour for an authenticated user.
+Raise the interval if you share the token with other automation.
 
 If any library in a stage fails, the entire run halts. Use `kiwi-star-deployer status`
 to see what completed, then `kiwi-star-deployer release --resume` to pick up

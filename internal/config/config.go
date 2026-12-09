@@ -125,7 +125,7 @@ func applyDefaults(cfg *Config) {
 		cfg.Settings.CIMaxWait = Duration(30 * time.Minute)
 	}
 	if cfg.Settings.CIPollInterval == 0 {
-		cfg.Settings.CIPollInterval = Duration(30 * time.Second)
+		cfg.Settings.CIPollInterval = Duration(time.Minute)
 	}
 }
 
