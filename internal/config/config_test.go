@@ -84,6 +84,16 @@ func TestLoad_appliesDefaultTimeouts(t *testing.T) {
 	}
 }
 
+func TestLoad_appliesDefaultCIPollInterval(t *testing.T) {
+	cfg, err := config.Load("testdata/minimal.toml")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Settings.CIPollInterval != config.Duration(time.Minute) {
+		t.Errorf("CI poll interval: got %v, want 1m", time.Duration(cfg.Settings.CIPollInterval))
+	}
+}
+
 func TestLoad_appliesDefaultStatePath(t *testing.T) {
 	cfg, err := config.Load("testdata/minimal.toml")
 	if err != nil {

@@ -347,8 +347,17 @@ func buildSkipVersions(w io.Writer, opts Options, stages [][]plan.Entry, ws *wor
 // with --skip) are left alone: their release is finalized, so a new commit on
 // main would correspond to nothing that was released, and their milestone is
 // already closed, which would fail the dependency-bump issue lookup.
+//
+// The entries are independent and each touches only its own repository, so
+// they are updated concurrently, and the call returns when all of them have
+// finished: an update that fails does not stop the others, whose bumps are
+// pushed either way, so a --resume starts from settled workspaces and CI
+// results. Every failure is printed, the first in stage order is recorded in
+// the state file (which holds one), and the returned error mentions the rest.
 func updateDownstreamPOMs(w io.Writer, released map[string]plan.Entry, skipVersions map[string]string, stage []plan.Entry, ws *workspace.Workspace, r runner.Runner, logDir string, opts Options) error {
-	for _, entry := range stage {
+	failures := make([]*pomUpdateFailure, len(stage))
+	var wg sync.WaitGroup
+	for i, entry := range stage {
 		if _, alreadyReleased := skipVersions[entry.Name]; alreadyReleased {
 			continue
 		}
@@ -362,41 +371,90 @@ func updateDownstreamPOMs(w io.Writer, released map[string]plan.Entry, skipVersi
 			continue
 		}
 
-		logFile := filepath.Join(logDir, entry.Name+"-pom-update.log")
-		depSummary := make([]string, len(deps))
-		for i, d := range deps {
-			depSummary[i] = d.Name + " " + d.VersionPlan.ReleaseVersion
-		}
-		fmt.Fprintf(w, "  POM update %s: %s\n", entry.Name, strings.Join(depSummary, ", "))
+		wg.Add(1)
+		go func(idx int, e plan.Entry, deps []plan.Entry) {
+			defer wg.Done()
+			failures[idx] = updateOne(w, e, deps, ws, r, logDir, opts)
+		}(i, entry, deps)
+	}
+	wg.Wait()
+	return pomUpdateError(failures, opts.StateWriter)
+}
 
-		if err := updatePOM(entry, deps, ws, r, logFile, opts); err != nil {
-			fmt.Fprintf(w, "  FAILED POM update %s\n", entry.Name)
-			fmt.Fprintf(w, "  log:   %s\n", logFile)
-			_ = opts.StateWriter.RecordFailed(entry.Name, state.StepPOMUpdate, err.Error())
-			return fmt.Errorf("POM update for %s: %w", entry.Name, err)
-		}
-		fmt.Fprintf(w, "  done   POM update %s  (log: %s)\n", entry.Name, logFile)
-
-		if opts.CIChecker != nil {
-			shaResult, err := r.Run(runner.Options{
-				Command:    "git",
-				Args:       []string{"rev-parse", "HEAD"},
-				WorkingDir: ws.RepoDir(entry.Name),
-			})
-			if err != nil {
-				return fmt.Errorf("git rev-parse HEAD after POM update for %s: %w", entry.Name, err)
-			}
-			commitSHA := strings.TrimSpace(shaResult.Stdout)
-			fmt.Fprintf(w, "  CI verify %s...\n", entry.Name)
-			if err := opts.CIChecker.Wait(w, entry.Repo, commitSHA, opts.CIMaxWait, opts.CIPollInterval); err != nil {
-				fmt.Fprintf(w, "  FAILED  CI verify %s\n", entry.Name)
-				fmt.Fprintf(w, "  error:  %v\n", err)
-				_ = opts.StateWriter.RecordFailed(entry.Name, state.StepCIVerify, err.Error())
-				return fmt.Errorf("CI verification for %s: %w", entry.Name, err)
-			}
-			fmt.Fprintf(w, "  CI passed %s\n", entry.Name)
+// pomUpdateError turns the outcomes of a stage's updates (nil for those that
+// succeeded, in stage order) into the error that halts the run, or nil if none
+// failed. The first failure is the one recorded in the state file and named in
+// the error, whichever finished first, so the result does not depend on timing;
+// the others are counted and named after it.
+func pomUpdateError(failures []*pomUpdateFailure, sw *state.Writer) error {
+	var failed []*pomUpdateFailure
+	for _, f := range failures {
+		if f != nil {
+			failed = append(failed, f)
 		}
 	}
+	if len(failed) == 0 {
+		return nil
+	}
+	first := failed[0]
+	_ = sw.RecordFailed(first.name, first.step, first.err.Error())
+	err := fmt.Errorf("%s: %w", first.what, first.err)
+	if len(failed) == 1 {
+		return err
+	}
+	others := make([]string, len(failed)-1)
+	for i, f := range failed[1:] {
+		others[i] = f.name
+	}
+	return fmt.Errorf("%w (and %d more failed: %s)", err, len(others), strings.Join(others, ", "))
+}
+
+// pomUpdateFailure is why one library's POM update or CI verification failed.
+// what is the start of the error message, such as "POM update for kiwi".
+type pomUpdateFailure struct {
+	name string
+	step string
+	what string
+	err  error
+}
+
+// updateOne bumps one library to the released versions of deps, pushes the
+// commit and waits for CI, printing its progress to w. Each message is written
+// with one call, so that lines of libraries running at the same time never
+// split.
+func updateOne(w io.Writer, entry plan.Entry, deps []plan.Entry, ws *workspace.Workspace, r runner.Runner, logDir string, opts Options) *pomUpdateFailure {
+	logFile := filepath.Join(logDir, entry.Name+"-pom-update.log")
+	depSummary := make([]string, len(deps))
+	for i, d := range deps {
+		depSummary[i] = d.Name + " " + d.VersionPlan.ReleaseVersion
+	}
+	fmt.Fprintf(w, "  POM update %s: %s\n", entry.Name, strings.Join(depSummary, ", "))
+
+	if err := updatePOM(entry, deps, ws, r, logFile, opts); err != nil {
+		fmt.Fprintf(w, "  FAILED POM update %s\n  log:   %s\n", entry.Name, logFile)
+		return &pomUpdateFailure{entry.Name, state.StepPOMUpdate, "POM update for " + entry.Name, err}
+	}
+	fmt.Fprintf(w, "  done   POM update %s  (log: %s)\n", entry.Name, logFile)
+
+	if opts.CIChecker == nil {
+		return nil
+	}
+	shaResult, err := r.Run(runner.Options{
+		Command:    "git",
+		Args:       []string{"rev-parse", "HEAD"},
+		WorkingDir: ws.RepoDir(entry.Name),
+	})
+	if err != nil {
+		fmt.Fprintf(w, "  FAILED  CI verify %s\n  error:  git rev-parse HEAD: %v\n", entry.Name, err)
+		return &pomUpdateFailure{entry.Name, state.StepCIVerify, "git rev-parse HEAD after POM update for " + entry.Name, err}
+	}
+	commitSHA := strings.TrimSpace(shaResult.Stdout)
+	fmt.Fprintf(w, "  CI verify %s...\n", entry.Name)
+	if err := opts.CIChecker.Wait(w, entry.Repo, commitSHA, opts.CIMaxWait, opts.CIPollInterval); err != nil {
+		fmt.Fprintf(w, "  FAILED  CI verify %s\n  error:  %v\n", entry.Name, err)
+		return &pomUpdateFailure{entry.Name, state.StepCIVerify, "CI verification for " + entry.Name, err}
+	}
+	fmt.Fprintf(w, "  CI passed %s\n", entry.Name)
 	return nil
 }
 

@@ -3014,3 +3014,150 @@ func TestExecute_stageHeaderShowsTheTotalNumberOfStages(t *testing.T) {
 		}
 	}
 }
+
+// funcRunner adapts a function to runner.Runner.
+type funcRunner func(runner.Options) (*runner.Result, error)
+
+func (f funcRunner) Run(opts runner.Options) (*runner.Result, error) { return f(opts) }
+
+// repoCIChecker is a CIChecker that fails for the repositories in errs.
+type repoCIChecker struct{ errs map[string]error }
+
+func (c *repoCIChecker) Wait(_ io.Writer, repo, _ string, _, _ time.Duration) error {
+	return c.errs[repo]
+}
+
+// parallelUpdateRunner answers the commands of a release whose second stage
+// has two libraries, kiwi-a and kiwi-b, depending on the first. The git push of
+// each of the two waits until the other has also reached its push, so a serial
+// update times out and fails the test.
+func parallelUpdateRunner(t *testing.T) funcRunner {
+	t.Helper()
+	var mu sync.Mutex
+	pushing := map[string]chan struct{}{"kiwi-a": make(chan struct{}), "kiwi-b": make(chan struct{})}
+	other := map[string]string{"kiwi-a": "kiwi-b", "kiwi-b": "kiwi-a"}
+	return func(o runner.Options) (*runner.Result, error) {
+		switch {
+		case o.Command == "git" && len(o.Args) > 0 && o.Args[0] == "describe":
+			return &runner.Result{Stdout: "v2.9.0"}, nil
+		case o.Command == "git" && len(o.Args) > 0 && o.Args[0] == "status":
+			return &runner.Result{Stdout: " M pom.xml\n"}, nil
+		case o.Command == "git" && len(o.Args) > 0 && o.Args[0] == "rev-parse":
+			return &runner.Result{Stdout: "abc123\n"}, nil
+		case o.Command == "git" && len(o.Args) > 0 && o.Args[0] == "push":
+			name := filepath.Base(o.WorkingDir)
+			mine, theirs := pushing[name], pushing[other[name]]
+			if mine == nil {
+				return &runner.Result{}, nil
+			}
+			mu.Lock()
+			select {
+			case <-mine:
+			default:
+				close(mine)
+			}
+			mu.Unlock()
+			select {
+			case <-theirs:
+			case <-time.After(5 * time.Second):
+				return nil, errors.New("the other library's update never started: updates ran one after another")
+			}
+		}
+		return &runner.Result{}, nil
+	}
+}
+
+func twoLibraryStages() [][]plan.Entry {
+	return makeStages(
+		plan.Entry{Name: "kiwi-parent", Repo: "kiwiproject/kiwi-parent", Stage: 1, VersionPlan: mustPlan("kiwi-parent", "3.0.0-SNAPSHOT")},
+		plan.Entry{Name: "kiwi-a", Repo: "kiwiproject/kiwi-a", Stage: 2, DependsOn: []string{"kiwi-parent"}, VersionPlan: mustPlan("kiwi-a", "1.0.1-SNAPSHOT")},
+		plan.Entry{Name: "kiwi-b", Repo: "kiwiproject/kiwi-b", Stage: 2, DependsOn: []string{"kiwi-parent"}, VersionPlan: mustPlan("kiwi-b", "1.0.1-SNAPSHOT")},
+	)
+}
+
+func TestExecute_pomUpdatesOfAStageRunConcurrently(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	opts := defaultOpts()
+	opts.CIChecker = &repoCIChecker{errs: map[string]error{
+		"kiwiproject/kiwi-a": errors.New("CI failed for a"),
+		"kiwiproject/kiwi-b": errors.New("CI failed for b"),
+	}}
+
+	var buf bytes.Buffer
+	err := release.Execute(&buf, twoLibraryStages(), ws, parallelUpdateRunner(t), t.TempDir(), opts)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	// Both updates got as far as their push, which only happens if they ran at
+	// the same time; the failure is then the CI one.
+	if strings.Contains(buf.String(), "ran one after another") {
+		t.Fatalf("POM updates ran serially:\n%s", buf.String())
+	}
+	for _, want := range []string{"done   POM update kiwi-a", "done   POM update kiwi-b"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("expected %q in the output:\n%s", want, buf.String())
+		}
+	}
+}
+
+func TestExecute_twoFailedPOMUpdatesAreBothReported(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	sw, err := state.New(statePath, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := defaultOpts()
+	opts.StateWriter = sw
+	opts.CIChecker = &repoCIChecker{errs: map[string]error{
+		"kiwiproject/kiwi-a": errors.New("CI failed for a"),
+		"kiwiproject/kiwi-b": errors.New("CI failed for b"),
+	}}
+
+	var buf bytes.Buffer
+	err = release.Execute(&buf, twoLibraryStages(), ws, parallelUpdateRunner(t), t.TempDir(), opts)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	// The first failure in stage order is the one the error and the state name,
+	// whichever finished first; the other is counted.
+	if want := "CI verification for kiwi-a: CI failed for a (and 1 more failed: kiwi-b)"; err.Error() != want {
+		t.Errorf("error: got %q, want %q", err.Error(), want)
+	}
+	for _, want := range []string{"FAILED  CI verify kiwi-a\n", "FAILED  CI verify kiwi-b\n", "error:  CI failed for a\n", "error:  CI failed for b\n"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("expected %q in the output:\n%s", want, buf.String())
+		}
+	}
+	s, err := state.Load(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Failed == nil || s.Failed.Library != "kiwi-a" || s.Failed.Step != state.StepCIVerify {
+		t.Errorf("expected kiwi-a at %s recorded as failed, got %+v", state.StepCIVerify, s.Failed)
+	}
+}
+
+func TestExecute_oneFailedPOMUpdateLetsTheOtherFinish(t *testing.T) {
+	ws := workspace.New(t.TempDir(), &prepareSuccessRunner{})
+	opts := defaultOpts()
+	opts.CIChecker = &repoCIChecker{errs: map[string]error{"kiwiproject/kiwi-b": errors.New("CI failed for b")}}
+
+	var buf bytes.Buffer
+	err := release.Execute(&buf, twoLibraryStages(), ws, parallelUpdateRunner(t), t.TempDir(), opts)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if want := "CI verification for kiwi-b: CI failed for b"; err.Error() != want {
+		t.Errorf("error: got %q, want %q", err.Error(), want)
+	}
+	for _, want := range []string{"CI passed kiwi-a\n", "FAILED  CI verify kiwi-b\n"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("expected %q in the output:\n%s", want, buf.String())
+		}
+	}
+	// Neither library of the stage is released after a failed update.
+	if strings.Contains(buf.String(), "done    kiwi-a") || strings.Contains(buf.String(), "done    kiwi-b") {
+		t.Errorf("no library of the failed stage should be released:\n%s", buf.String())
+	}
+}

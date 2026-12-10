@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,7 @@ func rerunnable(conclusion string) bool {
 // cycle tries again, and only MaxPollErrors failed cycles in a row return the
 // error. Polling only reads, so repeating it is always safe.
 func (c *GHChecker) Wait(w io.Writer, repo, commitSHA string, maxWait, interval time.Duration) error {
+	tag := ciTag(repo)
 	deadline := time.Now().Add(maxWait)
 	shortSHA := commitSHA
 	if len(shortSHA) > 8 {
@@ -113,7 +115,7 @@ func (c *GHChecker) Wait(w io.Writer, repo, commitSHA string, maxWait, interval 
 			}
 			return err
 		}
-		fmt.Fprintf(w, "    CI: poll failed (%v); will retry (failure %d of %d allowed in a row)\n", err, pollErrors, maxPollErrors)
+		fmt.Fprintf(w, "    %s poll failed (%v); will retry (failure %d of %d allowed in a row)\n", tag, err, pollErrors, maxPollErrors)
 		return nil
 	}
 	timedOut := func(msg string) error {
@@ -157,13 +159,13 @@ func (c *GHChecker) Wait(w io.Writer, repo, commitSHA string, maxWait, interval 
 				active, err := c.hasActiveWorkflows(repo)
 				switch {
 				case err != nil:
-					fmt.Fprintf(w, "    CI: could not check workflows for %s (%v); continuing to wait\n", repo, err)
+					fmt.Fprintf(w, "    %s could not check workflows for %s (%v); continuing to wait\n", tag, repo, err)
 				case !active:
-					fmt.Fprintf(w, "    CI: %s has no active workflows; skipping CI verification\n", repo)
+					fmt.Fprintf(w, "    %s %s has no active workflows; skipping CI verification\n", tag, repo)
 					return nil
 				}
 			}
-			fmt.Fprintf(w, "    CI: waiting for run to appear for %s...\n", repo)
+			fmt.Fprintf(w, "    %s waiting for run to appear for %s...\n", tag, repo)
 			time.Sleep(interval)
 			continue
 		}
@@ -180,13 +182,13 @@ func (c *GHChecker) Wait(w io.Writer, repo, commitSHA string, maxWait, interval 
 				// A run that is no longer completed has started its re-run
 				// whatever attempt number it reports.
 				if run.Attempt < want && run.Status == "completed" {
-					fmt.Fprintf(w, "    CI: run %d waiting for the re-run to start\n", id)
+					fmt.Fprintf(w, "    %s run %d waiting for the re-run to start\n", tag, id)
 					continue
 				}
 				delete(rerunAttempt, id)
 			}
 			if run.Status != "completed" {
-				fmt.Fprintf(w, "    CI: run %d status: %s\n", id, run.Status)
+				fmt.Fprintf(w, "    %s run %d status: %s\n", tag, id, run.Status)
 				continue
 			}
 			if run.Conclusion != "success" {
@@ -199,7 +201,7 @@ func (c *GHChecker) Wait(w io.Writer, repo, commitSHA string, maxWait, interval 
 				if !rerunnable(run.Conclusion) || reruns[id] >= c.MaxReruns {
 					return errors.New(msg)
 				}
-				fmt.Fprintf(w, "    CI: run %d failed (conclusion: %s, %s); asking GitHub to re-run the failed jobs (re-run %d of %d)\n",
+				fmt.Fprintf(w, "    %s run %d failed (conclusion: %s, %s); asking GitHub to re-run the failed jobs (re-run %d of %d)\n", tag,
 					id, run.Conclusion, url, reruns[id]+1, c.MaxReruns)
 				if err := c.rerun(w, repo, id); err != nil {
 					return fmt.Errorf("%s; could not re-run it: %w", msg, err)
@@ -295,6 +297,13 @@ func (c *GHChecker) viewRun(repo string, runID int64) (*ghRun, error) {
 	return &run, nil
 }
 
+// ciTag is the prefix of every CI line, naming the library (the repository
+// name without its owner) so that lines from libraries checked at the same
+// time can be told apart.
+func ciTag(repo string) string {
+	return "CI " + path.Base(repo) + ":"
+}
+
 func plural(n int) string {
 	if n == 1 {
 		return ""
@@ -314,7 +323,8 @@ func (c *GHChecker) rerun(w io.Writer, repo string, runID int64) error {
 	if err == nil {
 		return nil
 	}
-	fmt.Fprintf(w, "    CI: run %d could not re-run only the failed jobs (%v); asking GitHub to re-run all jobs\n", runID, err)
+	tag := ciTag(repo)
+	fmt.Fprintf(w, "    %s run %d could not re-run only the failed jobs (%v); asking GitHub to re-run all jobs\n", tag, runID, err)
 	if _, allErr := c.Runner.Run(runner.Options{
 		Command: "gh",
 		Args:    []string{"run", "rerun", id, repoFlag, repo},
