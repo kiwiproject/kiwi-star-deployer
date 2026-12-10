@@ -19,3 +19,9 @@ Run `make check` (go vet, tests with -race, golangci-lint) before committing.
 The release console is colored by matching the text of the messages it prints,
 not by the code that prints them. If you change or add a message, read the
 package comment in internal/color, which says what to check.
+
+## Releasing the libraries
+
+To monitor, triage or recover a library release, use the `kiwi-release` skill
+(`.claude/skills/kiwi-release`). It follows RUNBOOK.md, which has the recovery
+steps for each failed step.

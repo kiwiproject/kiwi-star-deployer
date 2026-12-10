@@ -29,6 +29,16 @@ the right scenario below:
 | `changelog`            | Release confirmed on Central, changelog/GitHub-release/milestone step didn't finish — [Scenario 4](#scenario-4-milestone-left-stale-after-a-partial-changelog-run) |
 | `pom-update` / `ci-verify` | A downstream library's dependency bump or its CI failed — not a release failure for the library itself; fix the downstream repo (or its CI) and run `--resume`, which re-verifies the new commit. A transient failure, such as the `git push` of the bump commit failing on a network or GitHub error, needs no fix first: `--resume` resets the local clone to `origin/main` (discarding the unpushed commit), redoes the bump, reuses any still-open bump issues already created, and pushes again. If `--resume` then fails with an "uncommitted changes" error, run the cleanup command in that message and resume again. The POM updates of a stage run in parallel, so several libraries can fail in one stage: all failures are printed, `status` shows the first, and `--resume` redoes only what is needed (a library whose bump is already pushed and passed CI is verified again in one poll). A failed CI run is re-run automatically (`ci_rerun_attempts`, one re-run by default), so a `ci-verify` failure means it failed again, or the setting is `0`: if you think the failure is a flaky test or GitHub, re-run the failed jobs yourself with `gh run rerun <run-id> --failed` (the run URL is in the error), wait for them to pass, then `--resume` |
 
+Other situations that are not a failed step: the working copy has
+uncommitted changes ([Scenario 8](#scenario-8-the-working-copy-has-uncommitted-changes));
+you need to stop a run or are about to replace the binary
+([Scenario 9](#scenario-9-stopping-a-run-or-replacing-the-binary-during-one));
+a resume fails on a milestone that does not exist yet, on a version before
+1.4.0 ([Scenario 10](#scenario-10-a-released-library-was-not-recorded-versions-before-140)).
+
+When Claude Code is working on a release, the project skill
+`.claude/skills/kiwi-release` follows this document.
+
 ## Scenario 1: release pushed, but Maven Central status unknown
 
 **Symptom:** `release --resume` fails at `maven-central-verify`. Since this
@@ -68,6 +78,13 @@ tag already pushed from a previous run — the error itself now says:
 4. Run `kiwi-star-deployer release --resume`. Auto-skip will re-verify
    Central (should now pass) and finish the changelog, GitHub release,
    and milestone steps automatically.
+
+A check that answers `could not check (HTTP 429)` in the library's log
+means Central throttled the request, not that the artifact is missing. Wait
+and check again. The tool identifies itself to Central since 1.3.2, which
+stopped the throttling of its checks; before that, Central answered 429 to
+Go's default User-Agent and the wait logged `not yet available` for an
+artifact that was there.
 
 ## Scenario 2: origin/main left on a non-SNAPSHOT version
 
@@ -217,3 +234,81 @@ error then says so.
    ```
 
 3. Run `release --resume`. The library is released normally.
+
+## Scenario 8: the working copy has uncommitted changes
+
+**Symptom:** `release --resume` (or a retry) stops at once with
+`<library>: working copy <dir> has uncommitted changes`.
+
+**Why:** a step that edits the workspace died before it finished, most
+often `release:prepare` (it rewrites POMs, so a failure leaves them
+edited, plus `release.properties` and backup files) or a POM update that
+failed before its commit. The tool refuses to build on a dirty clone, and
+the message names the cleanup command.
+
+**Steps:**
+
+1. Look before discarding: `git -C <workspace>/<library> status` and
+   `git -C <workspace>/<library> log origin/main..HEAD`. If there is a
+   local commit that was never pushed (a bump commit whose push failed),
+   it is safe to drop too, because `--resume` redoes the bump.
+2. Check that nothing was released from this clone: `git ls-remote --tags
+   origin v<version>`. If the tag exists, use Scenario 1 or 2 instead of
+   cleaning up.
+3. Discard the leftovers:
+
+   ```sh
+   git -C <workspace>/<library> reset --hard
+   git -C <workspace>/<library> clean -fd
+   ```
+
+4. Run `release --resume`.
+
+## Scenario 9: stopping a run, or replacing the binary during one
+
+The `release` command has no signal handler: Ctrl-C ends it at once, in
+the middle of whatever it was running, with no cleanup and no state
+written for the step it was in. So stopping is never graceful, and where
+you stop decides what you have to clean up:
+
+| Stopped while                          | What it leaves                                                              |
+| -------------------------------------- | --------------------------------------------------------------------------- |
+| waiting for Central or for CI          | nothing to clean up; `--resume` picks it up (for Central, the library may be released but not recorded, which `--resume` handles on 1.4.0 and later, see Scenario 10) |
+| `mvn release:prepare` or `perform`     | a dirty workspace (Scenario 8), maybe a pushed release commit or tag (Scenarios 1 and 2) |
+| a POM update, before its push          | a dirty workspace or an unpushed local commit (Scenario 8)                  |
+
+The safest moment to stop is while every library is waiting for Central or
+for CI, never while Maven is running.
+
+Never replace the installed binary while a run is in flight. `make install`
+and `scripts/release.sh` both overwrite `kiwi-star-deployer` in the Go bin
+directory; a running process keeps the old file open, but anything you start
+meanwhile (`status`, `logs show -f`, a `--resume`) is the new version, which
+may read the state file differently. Install between runs only.
+
+## Scenario 10: a released library was not recorded (versions before 1.4.0)
+
+**Symptom:** after a run was stopped, or failed, while libraries were
+waiting for Central, `release --resume` fails before releasing anything,
+at the first stage that holds a library with dependencies, with:
+
+> POM update for <library>: checking dependency bump issues: milestone
+> "X.Y.Z" does not exist as an open milestone on <repo>; create it before
+> releasing
+
+**Why:** the library was fully released (tag pushed, artifact on Central,
+origin/main at the next SNAPSHOT), but the run ended before it was recorded
+as completed, so its changelog step, which closes the released milestone and
+creates the next one, never ran. A resume bumps POMs before it detects that
+such a library is already released, and looks for a milestone that does not
+exist yet. Fixed in 1.4.0 ([#147](https://github.com/kiwiproject/kiwi-star-deployer/issues/147));
+this scenario is only for earlier versions.
+
+**Steps:**
+
+1. Confirm each library really was released (Scenario 1, step 1, for each).
+2. Resume only the affected stage, so its POM updates are skipped:
+   `release --resume --only <the libraries of that stage>`. Auto-skip detects
+   the release and finishes the changelog and milestones.
+3. Then run a plain `release --resume` for the stages after it.
+
