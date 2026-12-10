@@ -22,3 +22,8 @@ vendor/
 # Build output
 dist/
 
+# Claude Code: share the project skills, keep personal settings local. The
+# first rule re-includes a directory some users ignore globally.
+!.claude/
+.claude/*
+!.claude/skills/
