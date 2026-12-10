@@ -24,7 +24,8 @@ base="https://repo1.maven.org/maven2/${group//.//}/${artifact}/${version}"
 agent="kiwi-release-skill (+https://github.com/kiwiproject/kiwi-star-deployer)"
 
 status() {
-  curl -s -o /dev/null -w '%{http_code}' --max-time 20 -A "$agent" "$1" || true
+  local url="$1"
+  curl -s -o /dev/null -w '%{http_code}' --max-time 20 -A "$agent" "$url" || true
 }
 
 dir_status="$(status "${base}/")"

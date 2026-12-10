@@ -25,15 +25,19 @@ fi
 
 # setting prints the value of a string setting from the config, if present.
 setting() {
+  local key="$1"
   [[ -f "$config" ]] || return 0
-  sed -n "s/^$1[[:space:]]*=[[:space:]]*\"\(.*\)\".*/\1/p" "$config" | head -1
+  sed -n "s/^${key}[[:space:]]*=[[:space:]]*\"\(.*\)\".*/\1/p" "$config" | head -1
 }
 
 state="${KSD_STATE:-$(setting state_path)}"
 state="${state:-$HOME/.kiwi-star-deployer/state.json}"
 state="${state/#\~/$HOME}"
 
-section() { printf '\n== %s ==\n' "$1"; }
+section() {
+  local title="$1"
+  printf '\n== %s ==\n' "$title"
+}
 
 workspace="${KSD_WORKSPACE:-$(setting workspace)}"
 workspace="${workspace:-$HOME/.kiwi-star-deployer/workspace}"
