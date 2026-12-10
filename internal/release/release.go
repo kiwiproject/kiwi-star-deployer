@@ -378,7 +378,15 @@ func updateDownstreamPOMs(w io.Writer, released map[string]plan.Entry, skipVersi
 		}(i, entry, deps)
 	}
 	wg.Wait()
+	return pomUpdateError(failures, opts.StateWriter)
+}
 
+// pomUpdateError turns the outcomes of a stage's updates (nil for those that
+// succeeded, in stage order) into the error that halts the run, or nil if none
+// failed. The first failure is the one recorded in the state file and named in
+// the error, whichever finished first, so the result does not depend on timing;
+// the others are counted and named after it.
+func pomUpdateError(failures []*pomUpdateFailure, sw *state.Writer) error {
 	var failed []*pomUpdateFailure
 	for _, f := range failures {
 		if f != nil {
@@ -389,16 +397,16 @@ func updateDownstreamPOMs(w io.Writer, released map[string]plan.Entry, skipVersi
 		return nil
 	}
 	first := failed[0]
-	_ = opts.StateWriter.RecordFailed(first.name, first.step, first.err.Error())
+	_ = sw.RecordFailed(first.name, first.step, first.err.Error())
 	err := fmt.Errorf("%s: %w", first.what, first.err)
-	if len(failed) > 1 {
-		others := make([]string, len(failed)-1)
-		for i, f := range failed[1:] {
-			others[i] = f.name
-		}
-		err = fmt.Errorf("%w (and %d more failed: %s)", err, len(others), strings.Join(others, ", "))
+	if len(failed) == 1 {
+		return err
 	}
-	return err
+	others := make([]string, len(failed)-1)
+	for i, f := range failed[1:] {
+		others[i] = f.name
+	}
+	return fmt.Errorf("%w (and %d more failed: %s)", err, len(others), strings.Join(others, ", "))
 }
 
 // pomUpdateFailure is why one library's POM update or CI verification failed.
