@@ -89,13 +89,9 @@ notes. Nothing is changed until you answer `y` to the confirmation.
 Before it changes anything, the script checks that you are on `main` with a
 clean working tree that matches `origin/main`, that tag `vX.Y.Z` and its GitHub
 release do not exist yet, that milestone `X.Y.Z` exists and has no open issues
-or pull requests, and that `make check` passes. It also looks at the pull
-requests merged since the previous tag, including Dependabot's (it finds them
-from the `(#N)` at the end of squash-merge commit subjects, so it assumes pull
-requests are squash-merged, as they are here), and if any are
-not on the milestone it lists them and moves them once you confirm. This
-matters because the release notes come from the milestone: a pull request left
-on the next milestone is missing from them.
+or pull requests, and that `make check` passes. It does not look at the
+milestones of individual issues and pull requests: the release notes come from
+the milestone, so keep those correct before releasing.
 
 Then it creates the annotated tag (message `Release X.Y.Z`), pushes only that
 tag, runs the changelog script (which creates the GitHub release, closes the
