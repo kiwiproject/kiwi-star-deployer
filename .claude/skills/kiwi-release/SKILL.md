@@ -27,7 +27,7 @@ Config: the tool reads `KIWI_STAR_DEPLOYER_CONFIG` (or `--config`). If
    `logs list`, `logs show`, `plan`, `release --dry-run`, `check-versions`,
    `preflight`; read-only `gh` (`gh run list`, `gh run view`, `gh issue view`,
    `gh release view`, `gh api` GETs); read-only `git` (`status`, `log`, `diff`,
-   `ls-remote`, `rev-list`); `curl` GETs; and the two scripts below.
+   `ls-remote`, `rev-list`); `curl` GETs; and the three scripts below.
 4. **Approval required for:** starting a release (never do it unprompted);
    any `--resume`; resetting, cleaning or deleting a workspace; `gh run rerun`;
    any push; creating or editing issues, milestones or releases; restarting
@@ -42,6 +42,7 @@ Config: the tool reads `KIWI_STAR_DEPLOYER_CONFIG` (or `--config`). If
 ## Look first
 
 Run, each as one command with its full path (no `cd`, `&&`, pipes or variables):
+(`verify-release.sh`, for after a run, is described under "After a run".)
 
 - `.claude/skills/kiwi-release/scripts/diagnose.sh [log-dir]`: tool version,
   `status`, how the run ended, counts of known trouble signs per library log,
@@ -110,9 +111,26 @@ library already released and is for that case only (README).
 
 `status` should list every planned library as completed with no `Failed:`
 block, and `session.log` should end with `Released N libraries.` and `Elapsed:`.
-Spot-check a library or two with `check-published.sh`. A full per-library
-verification script (`verify-release.sh`) is planned in #150 and does not exist
-yet.
+Then run `.claude/skills/kiwi-release/scripts/verify-release.sh [log-dir]` (read-only,
+no approval needed; needs bash 4.3 or newer and takes about 15 seconds for 27
+libraries). It checks every completed library against Central and GitHub
+instead of trusting the tool's logs, and prints one row per library with the
+cells `central`, `tag`, `release`, `milestone`, `next-ms`, `pom` and
+`downstream`, each `ok`, `FAIL` or `n/a`, then lists every `FAIL` with a URL.
+It exits non-zero if any cell failed. Read a `FAIL` like this:
+
+- `central`: not published, or `HTTP 429`, which is throttling and unknown, not
+  missing (`check-published.sh` to look again later).
+- `tag` or `release`: the release or changelog step did not finish (RUNBOOK
+  Scenarios 1 and 4); a missing or empty release means the changelog step died
+  partway.
+- `milestone`: still open, missing, or closed with open issues: the changelog
+  step did not finish, or an issue was left behind (Scenario 4).
+- `next-ms`: the next milestone does not exist yet (Scenario 4).
+- `pom`: `origin/main` is not at a SNAPSHOT (Scenario 2). An `n/a` with a
+  different SNAPSHOT is an intentional minor or major bump, not a problem.
+- `downstream`: a dependent library is still on an older version than the one
+  just released; its bump did not land.
 
 ## Report format
 
