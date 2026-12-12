@@ -43,11 +43,18 @@ workspace="${KSD_WORKSPACE:-$(setting workspace)}"
 workspace="${workspace:-$HOME/.kiwi-star-deployer/workspace}"
 workspace="${workspace/#\~/$HOME}"
 
+if [[ ! -f "$config" ]]; then
+  section "NOTE: config not found"
+  echo "No config file at $config. Set KIWI_STAR_DEPLOYER_CONFIG to the config path."
+  echo "Without it the status section fails and state_path and workspace fall back to"
+  echo "their defaults, so the sections below may be missing or describe the wrong run."
+fi
+
 section "tool"
 "$ksd" -v 2>&1 || echo "could not run $ksd"
 
 section "status (kiwi-star-deployer status)"
-"$ksd" status 2>&1 || echo "status failed: is KIWI_STAR_DEPLOYER_CONFIG set?"
+"$ksd" status 2>&1 || echo "status failed (could not load the config? set KIWI_STAR_DEPLOYER_CONFIG)"
 
 log_dir="${1:-}"
 explicit_log_dir="$log_dir"
@@ -85,6 +92,11 @@ else
 fi
 
 section "end of session.log"
+if [[ -f "$log_dir/session.log" ]]; then
+  resumes="$(grep -c -- '--- resumed at' "$log_dir/session.log" || true)"
+  echo "--resume starts a new session in this file: ${resumes:-0} resume marker(s). 'Released N libraries.'"
+  echo "counts only the session that ends it, not the whole run (see the completed count above)."
+fi
 tail -n 25 "$log_dir/session.log" 2>/dev/null || echo "no session.log"
 
 section "known signs in the logs (library log: count)"
@@ -97,6 +109,22 @@ for pattern in 'No pinentry' 'could not check' 'not yet available' 'will retry';
 done
 echo '- CI re-runs and failures in session.log'
 grep -E 'CI( [^ ]+)?: run [0-9]+ (failed|could not)|FAILED' "$log_dir/session.log" 2>/dev/null | cut -c1-200 | head -12
+# A FAILED line is history: a later --resume may have finished that library.
+completed_names="$(jq -r '.completed[]?.library' "$run_state" 2>/dev/null)"
+if [[ -n "$completed_names" ]]; then
+  later_completed=""
+  not_completed=""
+  while read -r name; do
+    [[ -n "$name" ]] || continue
+    if grep -qxF -- "$name" <<<"$completed_names"; then
+      later_completed+=" $name"
+    else
+      not_completed+=" $name"
+    fi
+  done < <(grep -E '^([0-9:]+ +)? *FAILED' "$log_dir/session.log" 2>/dev/null | awk '{print $NF}' | sort -u)
+  echo "libraries with a FAILED line that are completed in this run's state:${later_completed:- none}"
+  echo "libraries with a FAILED line that are not completed:${not_completed:- none}"
+fi
 
 if [[ -n "$failed_lib" ]]; then
   section "failed library: $failed_lib"
