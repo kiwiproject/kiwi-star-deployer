@@ -10,8 +10,13 @@ maintains, so read them instead of guessing: [RUNBOOK.md](../../../RUNBOOK.md)
 for every recovery, [README.md](../../../README.md) for how the tool behaves
 (it is the authority; DESIGN.md is historical and wrong in places).
 
-Config: the tool reads `KIWI_STAR_DEPLOYER_CONFIG` (or `--config`). If
-`kiwi-star-deployer status` says it cannot load a config, ask which file to use.
+Config: the tool reads `KIWI_STAR_DEPLOYER_CONFIG`, or `--config <path>` placed
+before the subcommand (`kiwi-star-deployer --config <path> status`). The three
+scripts read only the environment variable, never `--config`. If
+`kiwi-star-deployer status` or a script says it cannot find a config, ask which
+file to use, then run the scripts with the variable as a prefix:
+`KIWI_STAR_DEPLOYER_CONFIG=<path> .claude/skills/kiwi-release/scripts/diagnose.sh`.
+That one prefix is allowed; it is the only variable the commands below may carry.
 
 ## Rules
 
@@ -27,7 +32,10 @@ Config: the tool reads `KIWI_STAR_DEPLOYER_CONFIG` (or `--config`). If
    `logs list`, `logs show`, `plan`, `release --dry-run`, `check-versions`,
    `preflight`; read-only `gh` (`gh run list`, `gh run view`, `gh issue view`,
    `gh release view`, `gh api` GETs); read-only `git` (`status`, `log`, `diff`,
-   `ls-remote`, `rev-list`); `curl` GETs; and the three scripts below.
+   `ls-remote`, `rev-list`); `curl` GETs; reading files (`grep`, `sed -n`, `tail`,
+   `head`, `jq`, or the Read tool) under the log directory
+   (`~/.kiwi-star-deployer/logs`), the state file, the config and this repo; and
+   the three scripts below.
 4. **Approval required for:** starting a release (never do it unprompted);
    any `--resume`; resetting, cleaning or deleting a workspace; `gh run rerun`;
    any push; creating or editing issues, milestones or releases; restarting
@@ -41,13 +49,17 @@ Config: the tool reads `KIWI_STAR_DEPLOYER_CONFIG` (or `--config`). If
 
 ## Look first
 
-Run, each as one command with its full path (no `cd`, `&&`, pipes or variables):
+Run, each as one command with its full path (no `cd`, `&&`, pipes or variables,
+apart from the `KIWI_STAR_DEPLOYER_CONFIG=<path>` prefix described under "Config"):
 (`verify-release.sh`, for after a run, is described under "After a run".)
 
 - `.claude/skills/kiwi-release/scripts/diagnose.sh [log-dir]`: tool version,
   `status`, how the run ended, counts of known trouble signs per library log,
   and for the failed library its workspace, remote tags and, at
-  `maven-central-verify`, Central. Add the log directory to look at an older run.
+  `maven-central-verify`, Central. Without a log directory it looks at the one
+  the state file names, which is the latest run; add a log directory to look at
+  an older run. If it cannot find the config it says so in a `NOTE` at the top,
+  and the status and workspace sections are then not trustworthy.
 - `.claude/skills/kiwi-release/scripts/check-published.sh <artifactId> <version>`:
   is that version on Central. Exit 0 only if published; says `throttled` on HTTP
   429, which means unknown, not missing.
@@ -109,12 +121,23 @@ library already released and is for that case only (README).
 
 ## After a run
 
-`status` should list every planned library as completed with no `Failed:`
-block, and `session.log` should end with `Released N libraries.` and `Elapsed:`.
-Then run `.claude/skills/kiwi-release/scripts/verify-release.sh [log-dir]` (read-only,
-no approval needed; needs bash 4.3 or newer and takes about 15 seconds for 27
-libraries). It checks every completed library against Central and GitHub
-instead of trusting the tool's logs, and prints one row per library with the
+A run is clean when `status` lists every planned library as completed with no
+`Failed:` block, and `verify-release.sh` (below) shows no `FAIL`. Earlier
+`FAILED` lines in `session.log` do not matter if a later `--resume` finished
+those libraries; `diagnose.sh` lists which `FAILED` libraries are completed now.
+
+Each `--resume` appends a new session to the same `session.log` (a
+`--- resumed at ... ---` line), so `Released N libraries.` and `Elapsed:` at the
+end count only the last session: after several resumes N is far smaller than
+the number of libraries in the run. The whole run is what `status` and
+`verify-release.sh` show.
+
+Run `.claude/skills/kiwi-release/scripts/verify-release.sh [log-dir]`
+(read-only, no approval needed; takes about 15 seconds for 27 libraries). It
+needs bash 4.3 or newer: its `#!/usr/bin/env bash` uses the first `bash` on the
+PATH, and the stock macOS `/bin/bash` (3.2) makes it stop with a message saying
+so. It checks every completed library against Central and GitHub instead of
+trusting the tool's logs, and prints one row per library with the
 cells `central`, `tag`, `release`, `milestone`, `next-ms`, `pom` and
 `downstream`, each `ok`, `FAIL` or `n/a`, then lists every `FAIL` with a URL.
 It exits non-zero if any cell failed. Read a `FAIL` like this:
@@ -130,7 +153,13 @@ It exits non-zero if any cell failed. Read a `FAIL` like this:
 - `pom`: `origin/main` is not at a SNAPSHOT (Scenario 2). An `n/a` with a
   different SNAPSHOT is an intentional minor or major bump, not a problem.
 - `downstream`: a dependent library is still on an older version than the one
-  just released; its bump did not land.
+  just released; its bump did not land. `n/a` means nothing else in the run
+  depends on that library (a BOM, for example), so there is nothing to check.
+
+In `diagnose.sh`, the `gpg-agent cached keys` line is context for a gpg
+failure only: it shows how many signing keys the agent holds and how many have
+a cached passphrase. It says nothing about a healthy run, so read it only when
+a library failed with `No pinentry` (Scenario 7).
 
 ## Report format
 
