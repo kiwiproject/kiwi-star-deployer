@@ -122,20 +122,6 @@ read -r milestone_state milestone_open <<<"$milestone"
 [[ "$milestone_open" = "0" ]] || die "milestone $version still has $milestone_open open issue(s) or pull request(s)"
 echo "open, with no open issues or pull requests"
 
-step "Checking that merged pull requests since $previous_tag are on milestone $version"
-# Pull requests are found from squash-merge commit subjects ending in (#N),
-# which is how this repository merges.
-off_milestone=()
-while read -r number; do
-  [[ -n "$number" ]] || continue
-  pr_milestone="$(gh pr view "$number" --repo "$REPO" --json milestone --jq '.milestone.title // ""')"
-  if [[ "$pr_milestone" != "$version" ]]; then
-    echo "#$number is on milestone: ${pr_milestone:-none}"
-    off_milestone+=("$number")
-  fi
-done < <(git log --format=%s "$previous_tag..HEAD" | sed -n 's/.*(#\([0-9][0-9]*\))$/\1/p')
-[[ "${#off_milestone[@]}" -gt 0 ]] || echo "all on $version"
-
 step "Running $CHECK_COMMAND"
 $CHECK_COMMAND
 # A dirty tree would make make install embed a -dirty version, which could only
@@ -160,11 +146,6 @@ echo "version:       $version (tag $tag, previous $previous_tag)"
 echo "repository:    $REPO"
 echo "install to:    $INSTALL_DIR"
 [[ -z "$next_milestone" ]] || echo "next milestone: $next_milestone will be created"
-if [[ "${#off_milestone[@]}" -gt 0 ]]; then
-  moved=""
-  for number in "${off_milestone[@]}"; do moved+=" #$number"; done
-  echo "will be moved to milestone $version:$moved"
-fi
 
 if ! $dry_run; then
   echo
@@ -197,9 +178,6 @@ RECOVER
 trap on_exit EXIT
 
 step "Releasing $version"
-for number in "${off_milestone[@]+"${off_milestone[@]}"}"; do
-  run gh pr edit "$number" --repo "$REPO" --milestone "$version"
-done
 run git tag -a "$tag" -m "Release $version"
 tag_created=true
 run git push origin "$tag"
