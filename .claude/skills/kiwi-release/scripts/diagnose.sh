@@ -43,18 +43,24 @@ workspace="${KSD_WORKSPACE:-$(setting workspace)}"
 workspace="${workspace:-$HOME/.kiwi-star-deployer/workspace}"
 workspace="${workspace/#\~/$HOME}"
 
+no_config=false
 if [[ ! -f "$config" ]]; then
+  no_config=true
   section "NOTE: config not found"
   echo "No config file at $config. Set KIWI_STAR_DEPLOYER_CONFIG to the config path."
-  echo "Without it the status section fails and state_path and workspace fall back to"
-  echo "their defaults, so the sections below may be missing or describe the wrong run."
+  echo "Without it status is skipped and state_path and workspace fall back to their"
+  echo "defaults, so the sections below may be missing or describe the wrong run."
 fi
 
 section "tool"
 "$ksd" -v 2>&1 || echo "could not run $ksd"
 
 section "status (kiwi-star-deployer status)"
-"$ksd" status 2>&1 || echo "status failed (could not load the config? set KIWI_STAR_DEPLOYER_CONFIG)"
+if $no_config; then
+  echo "SKIPPED: no config file was found (see the NOTE at the top)"
+else
+  "$ksd" status 2>&1 || echo "status failed"
+fi
 
 log_dir="${1:-}"
 explicit_log_dir="$log_dir"
@@ -88,7 +94,12 @@ if [[ -n "$failed_lib" ]]; then
   echo "failed:        $failed_lib at step $failed_step"
   jq -r '"error:         \(.failed.error)"' "$run_state" | cut -c1-400
 else
-  echo "failed:        nothing recorded"
+  if $no_config; then
+    echo "failed:        unknown (no config, so status was skipped; the state file here records no failure"
+    echo "               but may belong to another run)"
+  else
+    echo "failed:        nothing recorded in the state file"
+  fi
 fi
 
 section "end of session.log"
