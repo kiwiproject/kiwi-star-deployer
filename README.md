@@ -593,6 +593,12 @@ completed, at what version and time, how long each release took, and which
 library failed (if any). A library that was skipped, or that was completed by
 a run from before durations were recorded, shows no duration.
 
+Below the completed libraries, `Elapsed` is the time from the start of the run
+to the last library that completed. It is not the sum of the library durations,
+because the libraries of a stage release in parallel. A run that was resumed
+keeps its original start, so the time between its sessions is included. Nothing
+is shown until a library has completed.
+
 ```sh
 kiwi-star-deployer status
 ```
@@ -603,8 +609,10 @@ Example output:
 Run: 2024-11-15T14:30:00Z
 
 Completed:
-  kiwi-parent          2.9.0  2024-11-15T14:31:22Z  7m12s
+  kiwi-parent          2.9.0  2024-11-15T14:37:12Z  7m12s
   kiwi-bom             1.3.0  2024-11-15T14:45:10Z  5m48s
+
+Elapsed: 15m10s (run start to last completion)
 
 Failed:
   library:  kiwi

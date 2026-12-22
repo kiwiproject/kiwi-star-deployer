@@ -147,7 +147,8 @@ Each `--resume` appends a new session to the same `session.log` (a
 `--- resumed at ... ---` line), so `Released N libraries.` and `Elapsed:` at the
 end count only the last session: after several resumes N is far smaller than
 the number of libraries in the run. The whole run is what `status` and
-`verify-release.sh` show.
+`verify-release.sh` show; `status` also prints `Elapsed`, the time from the
+start of the run to the last completion (it includes any time between resumes).
 
 Run `.claude/skills/kiwi-release/scripts/verify-release.sh [log-dir]`
 (read-only, no approval needed; takes about 15 seconds for 27 libraries). It

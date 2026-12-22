@@ -492,3 +492,67 @@ func TestPrint_showsTheDurationOnlyWhenThereIsOne(t *testing.T) {
 		t.Errorf("a library without a duration should end at its completion time, got %q", bom)
 	}
 }
+
+func TestPrint_showsTheTimeFromRunStartToTheLastCompletion(t *testing.T) {
+	// The durations overlap and add up to far more than the elapsed time,
+	// because the libraries of a stage release in parallel.
+	s := &state.State{
+		RunID: "2025-11-15T14:30:00Z",
+		Completed: []state.CompletedEntry{
+			{Library: "kiwi", Version: "5.0.0", CompletedAt: time.Date(2025, 11, 15, 14, 40, 0, 0, time.UTC), DurationSeconds: 600},
+			{Library: "kiwi-test", Version: "4.0.0", CompletedAt: time.Date(2025, 11, 15, 14, 47, 5, 0, time.UTC), DurationSeconds: 1000},
+			{Library: "kiwi-beta", Version: "3.0.0", CompletedAt: time.Date(2025, 11, 15, 14, 44, 0, 0, time.UTC), DurationSeconds: 840},
+		},
+	}
+
+	var buf bytes.Buffer
+	state.Print(&buf, s)
+
+	want := "Elapsed: 17m5s (run start to last completion)"
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("expected %q in output:\n%s", want, buf.String())
+	}
+}
+
+func TestPrint_showsNoElapsedTimeWithoutAUsableStartOrCompletion(t *testing.T) {
+	completed := []state.CompletedEntry{
+		{Library: "kiwi", Version: "5.0.0", CompletedAt: time.Date(2025, 11, 15, 14, 40, 0, 0, time.UTC)},
+	}
+	tests := []struct {
+		name string
+		s    *state.State
+	}{
+		{"nothing completed", &state.State{RunID: "2025-11-15T14:30:00Z", Completed: []state.CompletedEntry{}}},
+		{"run id is not a time", &state.State{RunID: "run-1", Completed: completed}},
+		{"completion before the run start", &state.State{RunID: "2025-11-15T14:41:00Z", Completed: completed}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			state.Print(&buf, tt.s)
+			if strings.Contains(buf.String(), "Elapsed:") {
+				t.Errorf("unexpected Elapsed line in output:\n%s", buf.String())
+			}
+		})
+	}
+}
+
+func TestPrint_showsTheElapsedTimeBeforeTheFailure(t *testing.T) {
+	s := &state.State{
+		RunID: "2025-11-15T14:30:00Z",
+		Completed: []state.CompletedEntry{
+			{Library: "kiwi-parent", Version: "3.1.0", CompletedAt: time.Date(2025, 11, 15, 14, 36, 0, 0, time.UTC)},
+		},
+		Failed: &state.FailedEntry{Library: "kiwi-bom", Step: state.StepMavenRelease, Error: "exit status 1"},
+	}
+
+	var buf bytes.Buffer
+	state.Print(&buf, s)
+	out := buf.String()
+
+	elapsedAt := strings.Index(out, "Elapsed: 6m0s")
+	failedAt := strings.Index(out, "Failed:")
+	if elapsedAt < 0 || failedAt < 0 || elapsedAt > failedAt {
+		t.Errorf("expected the Elapsed line before the Failed block:\n%s", out)
+	}
+}
