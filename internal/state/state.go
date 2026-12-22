@@ -195,12 +195,39 @@ func Print(w io.Writer, s *State) {
 		}
 		_ = tw.Flush()
 	}
+	if d, ok := elapsed(s); ok {
+		fmt.Fprintf(w, "\nElapsed: %s (run start to last completion)\n", d)
+	}
 	if s.Failed != nil {
 		fmt.Fprintf(w, "\nFailed:\n")
 		fmt.Fprintf(w, "  library:  %s\n", s.Failed.Library)
 		fmt.Fprintf(w, "  step:     %s\n", s.Failed.Step)
 		fmt.Fprintf(w, "  error:    %s\n", s.Failed.Error)
 	}
+}
+
+// elapsed returns how long it was from the start of the run, which is its run
+// id, to the last library that completed. It is not the sum of the library
+// durations, because the libraries of a stage release in parallel. A run that
+// was resumed keeps its run id, so the time between its sessions is included.
+// The second result is false when nothing has completed or the run id is not
+// a time or is later than the last completion, so that status never fails or
+// shows a negative time over this line.
+func elapsed(s *State) (time.Duration, bool) {
+	start, err := time.Parse(time.RFC3339, s.RunID)
+	if err != nil || len(s.Completed) == 0 {
+		return 0, false
+	}
+	last := s.Completed[0].CompletedAt
+	for _, e := range s.Completed[1:] {
+		if e.CompletedAt.After(last) {
+			last = e.CompletedAt
+		}
+	}
+	if last.Before(start) {
+		return 0, false
+	}
+	return last.Sub(start).Round(time.Second), true
 }
 
 // Load reads and parses the state file at path.
