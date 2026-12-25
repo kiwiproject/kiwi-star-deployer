@@ -38,7 +38,7 @@ func reportVersions(f *os.File, progress io.Writer, mode string, r runner.Runner
 	defer flush()
 
 	fmt.Fprintf(progress, "Checking %d %s against GitHub milestones...\n", len(libs), libNoun(len(libs)))
-	results := checkversions.RunAll(r, libs)
+	results := checkversions.RunAll(r, libs, false)
 	checkversions.Print(out, results)
 	if !checkversions.AllPassed(results) {
 		return fmt.Errorf("version check failed")

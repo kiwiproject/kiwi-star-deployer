@@ -27,13 +27,24 @@ type Result struct {
 	OK          bool
 	WantVersion string // release version derived from pom (e.g. "2.5.1")
 	Message     string // non-empty on failure
+	Warning     string // non-empty when OK but the milestone still has open issues
+}
+
+// milestone is an open GitHub milestone: its title and how many issues and
+// pull requests in it are still open.
+type milestone struct {
+	Title      string `json:"title"`
+	OpenIssues int    `json:"open_issues"`
+	URL        string `json:"html_url"`
 }
 
 // RunAll checks every library in libs concurrently (bounded by
-// maxConcurrentChecks) and returns results sorted by library name.
-func RunAll(r runner.Runner, libs map[string]config.Library) []Result {
+// maxConcurrentChecks) and returns results sorted by library name. A library
+// whose matching milestone still has open issues or pull requests fails the
+// check when blockOnOpenIssues is true; otherwise it passes with a Warning.
+func RunAll(r runner.Runner, libs map[string]config.Library, blockOnOpenIssues bool) []Result {
 	return parallel.ForEachLibrary(libs, maxConcurrentChecks, func(name string, lib config.Library) Result {
-		return check(r, name, lib.Repo)
+		return check(r, name, lib.Repo, blockOnOpenIssues)
 	})
 }
 
@@ -47,22 +58,26 @@ func AllPassed(results []Result) bool {
 	return true
 }
 
-// Print writes a formatted pass/fail table to w.
+// Print writes a formatted pass/warn/fail table to w.
 func Print(w io.Writer, results []Result) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, r := range results {
 		status := "[PASS]"
 		msg := ""
-		if !r.OK {
+		switch {
+		case !r.OK:
 			status = "[FAIL]"
 			msg = r.Message
+		case r.Warning != "":
+			status = "[WARN]"
+			msg = r.Warning
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", status, r.Name, r.WantVersion, msg)
 	}
 	_ = tw.Flush()
 }
 
-func check(r runner.Runner, name, repo string) Result {
+func check(r runner.Runner, name, repo string, blockOnOpenIssues bool) Result {
 	result := Result{Name: name}
 
 	pomVersion, err := fetchPomVersion(r, repo)
@@ -86,17 +101,46 @@ func check(r runner.Runner, name, repo string) Result {
 	}
 
 	for _, m := range milestones {
-		if m == wantVersion {
-			result.OK = true
-			return result
+		if m.Title == wantVersion {
+			return checkOpenIssues(result, m, blockOnOpenIssues)
 		}
 	}
 
 	if len(milestones) == 0 {
 		result.Message = fmt.Sprintf("pom says %s but no open milestones found", wantVersion)
 	} else {
-		result.Message = fmt.Sprintf("pom says %s but open milestones are: %s", wantVersion, strings.Join(milestones, ", "))
+		titles := make([]string, len(milestones))
+		for i, m := range milestones {
+			titles[i] = m.Title
+		}
+		result.Message = fmt.Sprintf("pom says %s but open milestones are: %s", wantVersion, strings.Join(titles, ", "))
 	}
+	return result
+}
+
+// checkOpenIssues finishes a check whose POM version has a matching open
+// milestone. The milestone being released should have nothing left in it, so
+// open issues or pull requests are reported: as a failure when they should
+// block the release, as a warning otherwise.
+func checkOpenIssues(result Result, m milestone, blockOnOpenIssues bool) Result {
+	if m.OpenIssues == 0 {
+		result.OK = true
+		return result
+	}
+	noun := "open issue or PR"
+	if m.OpenIssues > 1 {
+		noun = "open issues or PRs"
+	}
+	detail := fmt.Sprintf("milestone %s has %d %s", m.Title, m.OpenIssues, noun)
+	if m.URL != "" {
+		detail += ": " + m.URL
+	}
+	if blockOnOpenIssues {
+		result.Message = detail + " (finish or move them, or pass --allow-open-issues to release anyway)"
+		return result
+	}
+	result.OK = true
+	result.Warning = detail
 	return result
 }
 
@@ -133,7 +177,7 @@ func fetchPomVersion(r runner.Runner, repo string) (string, error) {
 	return version, nil
 }
 
-func fetchOpenMilestones(r runner.Runner, repo string) ([]string, error) {
+func fetchOpenMilestones(r runner.Runner, repo string) ([]milestone, error) {
 	res, err := r.Run(runner.Options{
 		Command: "gh",
 		Args:    []string{"api", "repos/" + repo + "/milestones?state=open"},
@@ -142,16 +186,9 @@ func fetchOpenMilestones(r runner.Runner, repo string) ([]string, error) {
 		return nil, err
 	}
 
-	var milestones []struct {
-		Title string `json:"title"`
-	}
+	var milestones []milestone
 	if err := json.Unmarshal([]byte(res.Stdout), &milestones); err != nil {
 		return nil, fmt.Errorf("parsing milestones: %w", err)
 	}
-
-	titles := make([]string, len(milestones))
-	for i, m := range milestones {
-		titles[i] = m.Title
-	}
-	return titles, nil
+	return milestones, nil
 }

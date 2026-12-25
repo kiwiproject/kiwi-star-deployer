@@ -71,6 +71,7 @@ func TestWriter_ColorsLinesByTheirStart(t *testing.T) {
 		{"retry words in the middle of a name", "Logs: /x/could not-retrying in-exist", "Logs: /x/could not-retrying in-exist"},
 		{"plain", "Logs: /x/logs", "Logs: /x/logs"},
 		{"not a done line", "doneness is not a result", "doneness is not a result"},
+		{"warning row", "[WARN]  kiwi  1.0.0  milestone 1.0.0 has 1 open issue or PR", yellow + "[WARN]  kiwi  1.0.0  milestone 1.0.0 has 1 open issue or PR" + reset},
 		{"not a skip line", "skipper", "skipper"},
 	}
 	for _, tt := range tests {
