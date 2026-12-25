@@ -38,6 +38,7 @@ var (
 	summaryFlags        []string
 	summaryFileFlags    []string
 	noAutoSkip          bool
+	allowOpenIssues     bool
 	createDepBumpIssues bool
 )
 
@@ -101,10 +102,10 @@ func runRelease(_ *cobra.Command, _ []string) error {
 		if !resume {
 			gateLibs := selectLibraries(cfg.Libraries, onlyLibs)
 			fmt.Fprintf(os.Stderr, "Checking %d %s against GitHub milestones...\n", len(gateLibs), libNoun(len(gateLibs)))
-			cvResults := checkversions.RunAll(r, gateLibs)
+			cvResults := checkversions.RunAll(r, gateLibs, !allowOpenIssues)
 			checkversions.Print(out, cvResults)
 			if !checkversions.AllPassed(cvResults) {
-				return fmt.Errorf("version check failed; fix the mismatches above before releasing")
+				return fmt.Errorf("version check failed; fix the problems above before releasing")
 			}
 		}
 	}
@@ -281,6 +282,7 @@ func init() {
 	releaseCmd.Flags().StringArrayVar(&summaryFlags, "summary", nil, "prepend summary text to changelog for a library (libname=text, repeatable)")
 	releaseCmd.Flags().StringArrayVar(&summaryFileFlags, "summary-file", nil, "prepend summary file to changelog for a library (libname=/path, repeatable)")
 	releaseCmd.Flags().BoolVar(&noAutoSkip, "no-auto-skip", false, "release all libraries even if unchanged since last release (cannot be combined with --resume)")
+	releaseCmd.Flags().BoolVar(&allowOpenIssues, "allow-open-issues", false, "release even if a library's milestone still has open issues or pull requests (the version check, and so this flag, is skipped with --resume and --dry-run)")
 	releaseCmd.Flags().BoolVar(&createDepBumpIssues, "create-dependency-bump-issues", true, "create GitHub issues for downstream POM dependency version bumps")
 }
 

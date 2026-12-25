@@ -120,6 +120,13 @@ step and the error. Match the step (README and RUNBOOK "Start here" table):
 Several libraries of one stage can fail at once now (updates run in parallel);
 `status` shows only the first, the console and `session.log` show all.
 
+A start that stops at the version check with "milestone X has N open issue(s)
+or PR(s)" (versions from 1.6.0) is not a failure of the tool: that library's
+release milestone still has work in it. Say which issues, and propose
+finishing or moving them. `--allow-open-issues` overrides it; use it only if
+the user asks, since it is the user's call whether the work can ship without
+those issues.
+
 A `--resume` that fails at once on a milestone that "does not exist as an open
 milestone" is Scenario 10 (versions before 1.4.0).
 
