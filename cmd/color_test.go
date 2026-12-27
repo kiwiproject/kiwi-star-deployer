@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -162,6 +163,26 @@ func TestReportVersions_colorsOnlyWhenAsked(t *testing.T) {
 				t.Errorf("colored = %v, want %v in %q", colored, tt.wantColor, got)
 			}
 		})
+	}
+}
+
+// check-versions is used mid-cycle, when milestones legitimately have open
+// issues, so open issues are a warning there and do not fail the command.
+func TestReportVersions_openIssuesWarnWithoutFailing(t *testing.T) {
+	pom := base64.StdEncoding.EncodeToString([]byte("<project><version>1.0.1-SNAPSHOT</version></project>"))
+	fr := &runner.FakeRunner{}
+	fr.AddResponse(&runner.Result{Stdout: `{"content":"` + pom + `","encoding":"base64"}`}, nil)
+	fr.AddResponse(&runner.Result{Stdout: `[{"title":"1.0.1","open_issues":2}]`}, nil)
+	f := outputFile(t)
+
+	err := reportVersions(f, io.Discard, "never", fr, changesLibs())
+
+	if err != nil {
+		t.Errorf("expected no error for a warning, got %v", err)
+	}
+	got := contents(t, f)
+	if !strings.Contains(got, "[WARN]") || !strings.Contains(got, "has 2 open issues or PRs") {
+		t.Errorf("expected a warning about the open issues in:\n%s", got)
 	}
 }
 

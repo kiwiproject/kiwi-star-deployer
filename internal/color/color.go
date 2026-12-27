@@ -85,7 +85,7 @@ var (
 	stage    = regexp.MustCompile(`^Stage \d+( of \d+)?:`)
 	failure  = regexp.MustCompile(`^(\[FAIL\]|FAILED|error:)`)
 	success  = regexp.MustCompile(`^(\[PASS\]|done\b|CI passed|Released )`)
-	skipped  = regexp.MustCompile(`^skip\b`)
+	skipped  = regexp.MustCompile(`^(skip\b|\[WARN\])`)
 	retry    = regexp.MustCompile(`; retrying in |will retry|continuing to wait|^could not |^CI( \S+)?: (poll failed|could not) |^CI( \S+)?: run \d+ (failed \(|could not )`)
 	polling  = regexp.MustCompile(`^CI( \S+)?: run \d+ (status:|waiting for the re-run)`)
 	dateLine = regexp.MustCompile(`^--- \d{4}-\d{2}-\d{2} ---$`)

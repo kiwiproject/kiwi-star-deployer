@@ -338,6 +338,7 @@ kiwi-star-deployer release [flags]
 | `--summary <libname=text>` | Prepend inline summary text to the changelog for a library (repeatable) |
 | `--summary-file <libname=/path>` | Prepend the contents of a file as a summary to the changelog for a library (repeatable) |
 | `--no-auto-skip` | Release every library, even ones with no changes since their last release (cannot be combined with `--resume`) |
+| `--allow-open-issues` | Release even if a library's release milestone still has open issues or pull requests (by default the version check fails on them) |
 | `--create-dependency-bump-issues` | Create GitHub issues for downstream POM dependency version bumps (default `true`; pass `=false` to disable) |
 
 Before touching anything, `release` runs the same checks as `preflight`
@@ -346,9 +347,15 @@ for `--dry-run`). In particular, every library's POM SNAPSHOT version
 must have a matching open GitHub milestone. With `--only`, the milestone
 check covers just the selected libraries, so an unrelated library's
 mismatch cannot block a patch release that does not involve it. The
-milestone check is skipped on `--resume`: a run that failed between
-publishing and the changelog step legitimately has no next milestone
-yet, and the resume itself creates it while recovering.
+release milestone (the one named after the POM version) must also have
+no open issues or pull requests, so work meant for the release is not
+closed along with the milestone; `--allow-open-issues` turns that failure
+into a warning. Every library in the run is checked, including ones that
+auto-skip because nothing changed, so override the check for those if needed.
+`--dry-run` does not run these checks, so it does not report
+open issues either. The milestone check is skipped on `--resume`: a run that
+failed between publishing and the changelog step legitimately has no next
+milestone yet, and the resume itself creates it while recovering.
 
 While computing the plan, both `plan` and `release` also validate the
 config against each library's actual POM: any dependency in the POM
@@ -521,7 +528,8 @@ library's workspace, then `--resume`.
 ### check-versions
 
 Verifies that every configured library's POM SNAPSHOT version has a matching
-open GitHub milestone. Both are read via the GitHub API, so nothing is cloned
+open GitHub milestone, and warns if that milestone still has open issues or
+pull requests. Both are read via the GitHub API, so nothing is cloned
 and the workspace is not touched. The same check runs automatically at the
 start of every `release`. A failure usually means a milestone was renamed,
 closed early, or never created after a previous release.
@@ -534,8 +542,12 @@ Example output:
 
 ```
 [PASS]  kiwi-parent  3.0.16
+[WARN]  kiwi-test    3.1.0  milestone 3.1.0 has 1 open issue or PR
 [FAIL]  kiwi         5.3.0  pom says 5.3.0 but open milestones are: 5.4.0
 ```
+
+Open issues are only a warning here, since milestones normally have open issues
+during a cycle. `release` fails on them instead (see `--allow-open-issues`).
 
 ---
 
