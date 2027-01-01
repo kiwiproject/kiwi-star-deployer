@@ -7,4 +7,4 @@ permissions:
   pull-requests: write
 jobs:
   milestone:
-    uses: kiwiproject/github-workflows/.github/workflows/dependabot-milestone.yml@adc4390a850b2c9dfc900d15b08316f8d77dfafd # v1.0.0
+    uses: kiwiproject/github-workflows/.github/workflows/dependabot-milestone.yml@c7e429d4df8f7989d588795d640e0df5344726f4 # v1.1.0
